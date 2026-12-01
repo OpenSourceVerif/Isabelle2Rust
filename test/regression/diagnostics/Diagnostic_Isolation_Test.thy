@@ -10,7 +10,7 @@ text \<open>
   the actual Rust printer exception. Interrupts must still propagate.
 \<close>
 
-ML_file \<open>../../translate/code_debug_info.ML\<close>
+ML_file \<open>../../../translate/code_debug_info.ML\<close>
 
 ML \<open>
 structure Diagnostic_Probe =
@@ -37,7 +37,7 @@ struct
 end;
 \<close>
 
-ML_file \<open>../../translate/code_rust.ML\<close>
+ML_file \<open>../../../translate/code_rust.ML\<close>
 
 code_printing
   type_constructor bool \<rightharpoonup> (Rust) "bool"

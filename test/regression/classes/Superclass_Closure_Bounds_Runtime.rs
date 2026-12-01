@@ -1,6 +1,6 @@
-// After make gen DIR=tests_targeted/classes Name=Superclass_Closure_Bounds_Test:
+// After make gen DIR=test/regression/classes Name=Superclass_Closure_Bounds_Test:
 // rustc +1.94.0 --edition=2024 --test -Awarnings \
-//   tests_targeted/classes/Superclass_Closure_Bounds_Runtime.rs -o /tmp/closure-bounds
+//   test/regression/classes/Superclass_Closure_Bounds_Runtime.rs -o /tmp/closure-bounds
 // /tmp/closure-bounds
 //
 // These independent Rust inhabitants implement only one sibling class each.

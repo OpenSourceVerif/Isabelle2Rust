@@ -34,6 +34,12 @@ end
 
 declare unused_align_copy_align_box_def [code del]
 
+definition dispatch_align :: "'a::align_probe \<Rightarrow> String.literal \<Rightarrow> bool" where
+  "dispatch_align x msg = align_probe x msg"
+
+definition demand_align :: "('a, 'b::equal) align_box \<Rightarrow> String.literal \<Rightarrow> bool" where
+  "demand_align x msg = dispatch_align x msg"
+
 ML \<open>
 local
   open Basic_Code_Thingol;
@@ -41,10 +47,10 @@ local
     \<^const_name>\<open>align_probe_align_box_inst.align_probe_align_box\<close>;
   val missing = Code_Symbol.Constant
     \<^const_name>\<open>align_probe_align_box_inst.unused_align_copy_align_box\<close>;
-  val classop = Code_Symbol.Constant \<^const_name>\<open>align_probe\<close>;
+  val demand = Code_Symbol.Constant \<^const_name>\<open>demand_align\<close>;
   val base = Code_Thingol.consts_program \<^context>
     [\<^const_name>\<open>align_probe_align_box_inst.unused_align_copy_align_box\<close>,
-     \<^const_name>\<open>align_probe\<close>,
+     \<^const_name>\<open>demand_align\<close>,
      \<^const_name>\<open>align_probe_align_box_inst.align_probe_align_box\<close>];
   fun variables symbol =
     (case Code_Symbol.Graph.get_node base symbol of
@@ -93,7 +99,7 @@ local
     in Timeout.apply_physical (Time.fromSeconds 5) (fn () =>
       map (fn (path, bytes) => (path, Bytes.content bytes))
         (#1 (Code_Target.produce_code_for \<^context> "Rust" "SharedMethodAlignment"
-          NONE [] program false [missing, classop, method]))) ()
+          NONE [] program false [missing, demand, method]))) ()
     end;
   val small = output 0;
   val _ = writeln "Shared method alignment: depth zero serializer passed";
@@ -110,6 +116,6 @@ in
 end
 \<close>
 export_code align_probe_align_box_inst.unused_align_copy_align_box
-  align_probe align_probe_align_box_inst.align_probe_align_box
+  demand_align align_probe_align_box_inst.align_probe_align_box
   in Rust module_name SharedMethodAlignment
 end
