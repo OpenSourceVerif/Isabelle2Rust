@@ -5,6 +5,8 @@
 signature CODE_RUST =
 sig
   val target: string
+  (* Resolve an absolute mapped type from a custom syntax printer in this module. *)
+  val runtime_type: string -> string
   (* Map a HOL type constructor and associated calls to an absolute Rust type path. *)
   val map_runtime_type: {tyco: string, arity: int, path: string,
     calls: (string * string * int) list} -> theory -> theory
