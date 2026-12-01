@@ -95,13 +95,14 @@ local
   val _ = writeln ("Shared datatype queries: depth 80/8/fresh output passed in " ^
     Time.toString (Time.- (Time.now (), start)) ^ " seconds");
   val _ = check "nonrecursive erased field is not boxed"
-    (not (String.isSubstring "::std::boxed::Box<()>" (compact small)));
+    (not (String.isSubstring "Box<()>" (compact small)));
   val parameterized = output 0 (pair a b);
   val _ = check "shared field with distinct variables"
     (parameterized = output 80 (pair a b) andalso parameterized = small);
   val recursive = output 0 self;
   val _ = check "recursive occurrence inside erased syntax retains conservative boxing"
-    (String.isSubstring "::std::boxed::Box<()>" (compact recursive));
+    (String.isSubstring "Box<()>" (compact recursive) andalso
+     not (String.isSubstring "::boxed::Box<()>" (compact recursive)));
   val _ = check "deep shared recursive field"
     (recursive = output 80 self);
   val _ = check "same constructor with different children still reaches Self"
