@@ -2,6 +2,15 @@
 
 Major updates and significant bug fixes are recorded here, newest first.
 
+## 2026-12-02 — Runtime type names and aggregate borrow analysis
+
+- Resolve mapped runtime types and their constructors in the module that uses
+  them. Emit short names for unambiguous types, including standard-library
+  `Box`, and retain qualified paths when a name collides.
+- Cover local and imported type collisions in the Stage 1 regression suite.
+- Skip the aggregate return payload scan when no payload can contribute or
+  that ownership demand has already been recorded.
+
 ## 2026-12-02 — Stage 1 translation fixes
 
 - Use Thingol instance declarations to distinguish trait methods from standalone functions.
