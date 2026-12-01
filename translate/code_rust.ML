@@ -5,6 +5,9 @@
 signature CODE_RUST =
 sig
   val target: string
+  (* Map a HOL type constructor and associated calls to an absolute Rust type path. *)
+  val map_runtime_type: {tyco: string, arity: int, path: string,
+    calls: (string * string * int) list} -> theory -> theory
 
   (* Set-like collection over a shared Thingol term; callbacks must be
      idempotent and must not depend on the number of occurrences. *)
@@ -40,6 +43,30 @@ infixr 5 @|;
 (** generic **)
 
 val target = "Rust";
+
+(* Isabelle's syntax callbacks receive no module namespace. Bind the resolver
+   while rendering that module; diagnostics outside it use the absolute path. *)
+val runtime_names = Thread_Data.var (): (string -> string) Thread_Data.var;
+fun runtime_type path =
+  (case Thread_Data.get runtime_names of SOME resolve => resolve path | NONE => path);
+val heap_box = "::std::boxed::Box";
+
+fun map_runtime_type {tyco, arity, path, calls} =
+  let
+    val _ = if String.isPrefix "crate::" path orelse String.isPrefix "::" path then ()
+      else error ("Expected an absolute Rust type path: " ^ quote path);
+    fun type_syntax print _ args = Pretty.block
+      (str (runtime_type path) ::
+        (if null args then [] else [str "<", Pretty.block (Pretty.commas (map (print NOBR) args)), str ">"]));
+    fun call_syntax (constant, method, n) =
+      let
+        fun print_call _ print _ vars _ args = Pretty.block
+          ([str (runtime_type path ^ "::" ^ method ^ "(")] @
+            Pretty.commas (map (print vars NOBR o fst) args) @ [str ")"]);
+      in Code_Target.set_printings (Code_Symbol.Constant
+        (constant, [(target, SOME (complex_const_syntax (n, print_call)))])) end;
+  in Code_Target.set_printings (Code_Symbol.Type_Constructor
+      (tyco, [(target, SOME (arity, type_syntax))])) #> fold call_syntax calls end;
 
 (** Intermediate binding representation: a single function definition. **)
 datatype binding =
@@ -515,13 +542,9 @@ fun print_rust_stmt class_syntax tyco_syntax const_syntax reserved is_constr der
         must stay unqualified -- enum variants after `Enum::` and trait methods
         after `Type::` -- where the qualified path is carried by the prefix. **)
     fun deresolve_base sym = List.last (String.fields (fn c => c = #":") (deresolve sym));
-    (* Recursive-field indirection is the standard library allocation type,
-       independent of any generated HOL datatype named Box. Qualify both its
-       field type and constructor so staged pattern extraction dereferences
-       the same heap representation that construction allocated. *)
-    fun box p = Pretty.block [str "::std::boxed::Box<", p, str ">"]
+    fun box p = Pretty.block [str (runtime_type heap_box ^ "<"), p, str ">"]
     fun clone p = Pretty.block [p, str ".clone()"]
-    fun box_new p = Pretty.block [str "::std::boxed::Box::new(", p, str ")"]
+    fun box_new p = Pretty.block [str (runtime_type heap_box ^ "::new("), p, str ")"]
     fun to_upper s = (String.implode (map Char.toUpper (String.explode s)))
     (** Print a type constructor application `Tyco<args>`. Box<> wrapping of a
         recursive datatype field is applied by print_datatype_decl from the
@@ -5005,7 +5028,7 @@ fun rust_program_of_program ctxt module_name reserved identifiers
       | modify_stmts stmts = error ("Illegal mutual dependencies: " ^
           (Library.commas o map (Code_Symbol.quote ctxt o fst)) stmts);
   in
-    Code_Namespace.hierarchical_program ctxt {
+    (reserved_types, Code_Namespace.hierarchical_program ctxt {
       module_name = module_name, reserved = reserved, identifiers = identifiers,
       empty_nsp = (reserved, reserved_types), namify_module = pair, namify_stmt = namify_stmt,
       (* Rust modules may reference each other freely (cross-module refs are
@@ -5017,7 +5040,7 @@ fun rust_program_of_program ctxt module_name reserved identifiers
          acyclic check would otherwise reject (zero_neq_one < one cycle). *)
       cyclic_modules = true, class_transitive = false,
       class_relation_public = true, empty_data = (),
-      memorize_data = K I, modify_stmts = modify_stmts } exports program
+      memorize_data = K I, modify_stmts = modify_stmts } exports program)
   end;
 
 (** Top-level serializer: orchestrates the full translation pipeline.
@@ -5623,7 +5646,7 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
       in map (fn host_sym => (host_sym, hosted_by host_sym)) host_syms end;
 
     (* build program *)
-    val { deresolver, hierarchical_program = rust_program } =
+    val (reserved_types, { deresolver, hierarchical_program = rust_program }) =
       rust_program_of_program ctxt module_name (Name.make_context reserved_syms)
         identifiers (inst_method_syms, inst_table) operational_function_vs
         closure_inst_data orphan_closure_hosts exports program;
@@ -6022,55 +6045,39 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
       end
 
     fun candidate_sym (sym, _, _, _) = sym
-    fun candidate_base (_, _, base, _) = base
+    val candidate_symbols = map (apsnd (map candidate_sym)) module_import_candidates
     fun candidate_crate_path (_, _, _, path) = path
+    fun path_base path = List.last (String.tokens (fn c => c = #":") path)
+    fun add_path path = Symtab.map_default (path_base path, []) (insert (op =) path)
 
-    fun local_base module base =
-      member (op =) (these (AList.lookup (op =) module_local_bases module)) base
-
-    fun candidate_is_ambiguous cands base =
-      let
-        val paths =
-          cands
-          |> filter (fn cand => candidate_base cand = base)
-          |> map candidate_crate_path
-          |> distinct (op =)
-      in length paths > 1 end
-
-    fun importable_candidate cands module cand =
-      not (candidate_is_ambiguous cands (candidate_base cand)) andalso
-      not (local_base module (candidate_base cand))
-
-    val module_symbol_imports =
-      module_import_candidates
-      |> map (fn (module, cands) =>
-          let
-            val safe_cands = filter (importable_candidate cands module) cands
-            val paths = map candidate_crate_path safe_cands |> sort_distinct string_ord
-            val syms = map candidate_sym safe_cands |> distinct (op =)
-          in (module, (paths, syms)) end)
-
-    fun sym_uses_short_path module sym =
-      (case AList.lookup (op =) module_symbol_imports module of
-        SOME (_, syms) => member (op =) syms sym
-      | NONE => false)
+    fun child_names "" = I
+      | child_names name =
+          let val parent = Long_Name.qualifier name in
+            Symtab.map_default (parent, []) (insert (op =) (Long_Name.base_name name))
+            #> child_names parent
+          end
+    val module_children = fold child_names generated_modules Symtab.empty
+    fun occupied module base =
+      member (op =) (these (AList.lookup (op =) module_local_bases module)) base orelse
+      member (op =) (these (Symtab.lookup module_children module)) base
 
     (** Map a Code_Namespace resolved name to a Rust path. The deresolver returns
         a dot-separated name relative to the current module. Local names stay
         bare. Cross-module names use an imported short name only when that base
         name is unique in this module; otherwise they stay fully crate-qualified. **)
-    fun modify_deresolver module local_deresolver sym =
+    fun modify_deresolver candidates resolve local_deresolver sym =
       (case fields (local_deresolver sym) of
         [base] => base
       | _ =>
-          if sym_uses_short_path module sym
-          then after_last_dot (deresolver [] sym)
-          else crate_path (deresolver [] sym))
+          let val path = crate_path (deresolver [] sym) in
+            if member (op =) candidates sym then resolve path else path
+          end)
 
     (** Print a single statement within its module context. **)
-    fun print_stmt prefix_fragments (sym, (export, stmt)) =
+    fun print_stmt prefix_fragments (sym, (export, stmt)) resolve =
       let
         val current_module = String.concatWith "." prefix_fragments
+        val candidates = these (AList.lookup (op =) candidate_symbols current_module);
         fun is_constr_safe sym =
           (Code_Thingol.is_constr program sym
             handle Code_Symbol.Graph.UNDEF _ => false)
@@ -6114,7 +6121,8 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
                   inst_method_info lookup_class_methods constr_method_of
                   function_predicates instance_predicates;
                 fun rendered (_, inst) =
-                  Pretty.unformatted_string_of (#2 (canonical_print export (Inst inst)));
+                  Pretty.unformatted_string_of (#2 (Thread_Data.setmp runtime_names NONE
+                    (canonical_print export) (Inst inst)));
                 val bodies = map rendered candidates;
               in
                 if forall (fn body => body = hd bodies) (tl bodies) then ()
@@ -6135,7 +6143,7 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
         val r = Exn.result (fn () =>
           (print_rust_stmt
             class_syntax tyco_syntax const_syntax (make_vars reserved_syms)
-            is_constr_safe (modify_deresolver current_module (deresolver prefix_fragments))
+            is_constr_safe (modify_deresolver candidates resolve (deresolver prefix_fragments))
             box_table phantom_table
             lookup_constant_typeco lookup_constructor_fields lookup_datatype is_single_constr lookup_constant_fun
             lookup_constant_decl
@@ -6158,23 +6166,47 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
         component of each statement result is deliberately ignored. **)
     fun print_module prefix_fragments base _ xs =
       let
-        val body = map snd xs
         val current_module = String.concatWith "." prefix_fragments
-        val crate_uses =
-          (case AList.lookup (op =) module_symbol_imports current_module of
-            SOME (paths, _) => paths
-            | NONE => [])
+        val candidates = these (AList.lookup (op =) module_import_candidates current_module)
+        val paths = Unsynchronized.ref
+          (fold (add_path o candidate_crate_path) candidates Symtab.empty)
+        val needs_reprint = Unsynchronized.ref false
+        fun safe path =
+          let val base = path_base path in
+            not (Name.is_declared reserved_types base orelse occupied current_module base) andalso
+            Symtab.lookup (!paths) base = SOME [path]
+          end
+        fun resolve path = if safe path then path_base path else path
+        (* Discover only adapted paths actually requested by syntax printers.
+           Ordinary imports are already known. A newly discovered collision
+           invalidates earlier short names only in this module. *)
+        fun runtime path =
+          let
+            val base = path_base path
+            val seen = these (Symtab.lookup (!paths) base)
+          in
+            if member (op =) seen path then ()
+            else (if null seen then () else needs_reprint := true;
+              paths := add_path path (!paths));
+            resolve path
+          end
+        fun render () = map (fn print => snd (print resolve)) xs
+        val first = Thread_Data.setmp runtime_names (SOME runtime) render ()
+        val body = if !needs_reprint
+          then Thread_Data.setmp runtime_names (SOME resolve) render () else first
+        val crate_uses = Symtab.dest (!paths) |> maps snd
+          |> filter (fn path => path <> heap_box andalso safe path) |> sort_strings
         val module_body = print_rust_module base [] crate_uses rust_includes body
         val rendered =
           if length prefix_fragments = 1 then module_body
           else rust_block (str ("pub mod " ^ base)) [module_body]
-      in (SOME [str base], rendered) end;
+      in fn _ => (SOME [str base], rendered) end;
 
     (** Assemble final output: Cargo.toml + lib.rs + per-module .rs files.
         Unused modules get empty placeholder files to pass compilation. **)
     val ps = Code_Namespace.print_hierarchical {
         print_module = print_module, print_stmt = print_stmt,
-        lift_markup = K I } rust_program;
+        lift_markup = K I } rust_program |> map (fn print => print I);
     val modules = map fst ps
       |> map (fn (SOME [x]) => (Pretty.string_of x))
     val include_modules = map fst includes
