@@ -69,6 +69,7 @@ enum TypeDefKind {
 
 #[derive(Debug, Clone)]
 struct TypeDef {
+    infer_copy: bool,
     generics: Vec<String>,
     kind: TypeDefKind,
     scope: ModuleScope,
@@ -148,7 +149,9 @@ pub fn optimize_copy_modules_with_paths(
     ctx.infer_copy_specialization_requirements();
 
     for (module_path, module) in modules.iter_mut() {
-        ctx.apply_copy_derives(&mut module.items, module_path);
+        if !module.docs.iter().any(|doc| doc == TYPE_FACT_ONLY_DOC) {
+            ctx.apply_copy_derives(&mut module.items, module_path);
+        }
     }
     for (module_path, module) in modules.iter_mut() {
         ctx.add_copy_specializations(&mut module.items, module_path);
@@ -185,24 +188,25 @@ impl CopyContext {
         };
 
         for (module_path, module) in modules {
-            ctx.collect_items(&module.items, module_path);
+            let infer_copy = !module.docs.iter().any(|doc| doc == TYPE_FACT_ONLY_DOC);
+            ctx.collect_items(&module.items, module_path, infer_copy);
         }
         ctx.source_copy_types = ctx.copy_types.clone();
 
         ctx
     }
 
-    fn collect_items(&mut self, items: &[Item], module_path: &[String]) {
+    fn collect_items(&mut self, items: &[Item], module_path: &[String], infer_copy: bool) {
         let scope = ModuleScope {
             module_path: module_path.to_vec(),
             imports: collect_imports(items),
         };
         for item in items {
-            self.collect_item(item, &scope);
+            self.collect_item(item, &scope, infer_copy);
         }
     }
 
-    fn collect_item(&mut self, item: &Item, scope: &ModuleScope) {
+    fn collect_item(&mut self, item: &Item, scope: &ModuleScope, infer_copy: bool) {
         match item {
             Item::Struct(def) => {
                 let id = item_id(scope, &def.name);
@@ -212,6 +216,7 @@ impl CopyContext {
                 self.type_defs.insert(
                     id,
                     TypeDef {
+                        infer_copy,
                         generics: def
                             .generics
                             .iter()
@@ -244,6 +249,7 @@ impl CopyContext {
                 self.type_defs.insert(
                     owner_id,
                     TypeDef {
+                        infer_copy,
                         generics: def
                             .generics
                             .iter()
@@ -314,7 +320,7 @@ impl CopyContext {
             Item::Mod(module) => {
                 let mut nested_path = scope.module_path.clone();
                 nested_path.push(module.name.clone());
-                self.collect_items(&module.items, &nested_path);
+                self.collect_items(&module.items, &nested_path, infer_copy);
             }
             _ => {}
         }
@@ -349,7 +355,7 @@ impl CopyContext {
             }
 
             for (name, def) in &self.type_defs {
-                if self.copy_types.contains(name) {
+                if !def.infer_copy || self.copy_types.contains(name) {
                     continue;
                 }
 
