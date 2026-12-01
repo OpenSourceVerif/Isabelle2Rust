@@ -24,14 +24,20 @@ fun dict_probe_dict_box :: "'a dict_box \<Rightarrow> String.literal \<Rightarro
     Code.abort msg (\<lambda>_. HOL.equal (x, x) (x, x))"
 instance ..
 end
+definition dispatch_dict_probe :: "'a::dict_probe \<Rightarrow> String.literal \<Rightarrow> bool" where
+  "dispatch_dict_probe x msg = dict_probe x msg"
+
+definition demand_dict_probe :: "'a::equal dict_box \<Rightarrow> String.literal \<Rightarrow> bool" where
+  "demand_dict_probe x msg = dispatch_dict_probe x msg"
+
 ML \<open>
 local
   open Basic_Code_Thingol;
   val method = Code_Symbol.Constant
     \<^const_name>\<open>dict_probe_dict_box_inst.dict_probe_dict_box\<close>;
-  val classop = Code_Symbol.Constant \<^const_name>\<open>dict_probe\<close>;
+  val demand = Code_Symbol.Constant \<^const_name>\<open>demand_dict_probe\<close>;
   val base = Code_Thingol.consts_program \<^context>
-    [\<^const_name>\<open>dict_probe\<close>,
+    [\<^const_name>\<open>demand_dict_probe\<close>,
      \<^const_name>\<open>dict_probe_dict_box_inst.dict_probe_dict_box\<close>];
   val bool = \<^type_name>\<open>bool\<close> `%% [];
   val prod = \<^type_name>\<open>prod\<close>;
@@ -73,7 +79,7 @@ local
     in Timeout.apply_physical (Time.fromSeconds 5) (fn () =>
       map (fn (path, bytes) => (path, Bytes.content bytes))
         (#1 (Code_Target.produce_code_for \<^context> "Rust" "SharedDictionaryCollection"
-          NONE [] program false [classop, method]))) ()
+          NONE [] program false [demand, method]))) ()
     end;
   val small = output 0;
   val _ = writeln "Shared dictionary serializer: depth zero serializer passed";
@@ -147,5 +153,5 @@ in
 end
 \<close>
 
-export_code dict_probe dict_probe_dict_box_inst.dict_probe_dict_box in Rust module_name SharedDictionaryCollection
+export_code demand_dict_probe dict_probe_dict_box_inst.dict_probe_dict_box in Rust module_name SharedDictionaryCollection
 end

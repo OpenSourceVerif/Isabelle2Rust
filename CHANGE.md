@@ -2,6 +2,17 @@
 
 Major updates and significant bug fixes are recorded here, newest first.
 
+## 2026-12-02 — Stage 1 translation fixes
+
+- Use Thingol instance declarations to distinguish trait methods from standalone functions.
+- Propagate required trait bounds through function and instance method calls,
+  including bounds on compound types.
+- Respect active code mappings when printing pairs and conditionals.
+- Avoid variable capture when eta-expanding instance methods.
+- Add a BigInt setup with distinct Rust types for `int` and `integer`,
+  leaving `nat` independently configurable.
+- Preserve hand-written `code_module` sources during Stage 2 optimization.
+
 ## 2026-11-24 — Stage 1 translation
 
 - Preserve contextual function representations in constructors, mapped
@@ -28,8 +39,7 @@ Major updates and significant bug fixes are recorded here, newest first.
 
 - Add `Rust_Source_BigInt_Setup` with distinct arbitrary-precision Rust types
   for HOL `nat`, `int`, and `integer`.
-- Map paired Checked128 division and remainder directly to signed and unsigned
-  operations over the full input range.
+- Fix intermediate overflows when computing both quotient and remainder in Checked128.
 - Add `Rust_Dashu_Setup` with `dashu_int::UBig` for HOL `nat` and
   `dashu_int::IBig` for `int` and `integer`.
 
