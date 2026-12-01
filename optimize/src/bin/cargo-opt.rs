@@ -10,6 +10,7 @@ use isabelle2rust_optimize::{
     optimize_copy_modules_with_paths, optimize_last_use, optimize_match_with_context, optimize_mut,
     parse_rust_source, parse_rust_type_facts, BorrowOptions, CopyOptions, MatchTypeContext,
 };
+use rustlightast::rustlight_parser::TYPE_FACT_ONLY_DOC;
 use rustlightast::{RustCodeGenerator, RustModule};
 
 const OPT_DIR_NAME: &str = "opt";
@@ -296,17 +297,29 @@ fn write_optimized_sources(
         let module_name = module_name_from_path(&source_path);
         let module_path = module_path_from_relative(&relative_path);
 
-        let (parsed, analysis_facts) = match parse_rust_source(&source, module_name.clone()) {
-            Ok(module) => (Some(module), None),
-            Err(err) => {
-                eprintln!(
-                    "warning: passing {} through unoptimized ({err})",
-                    source_path.display()
-                );
-                (
-                    None,
-                    parse_rust_type_facts(&source, module_name.clone()).ok(),
-                )
+        let source_facts = || {
+            let mut facts = parse_rust_type_facts(&source, module_name.clone()).ok()?;
+            facts.docs.push(TYPE_FACT_ONLY_DOC.to_owned());
+            Some(facts)
+        };
+        let raw_module = source.lines().next() == Some("// @isabelle2rust:raw_code_module");
+        // RustLightAST's current generic representation stores bounds on
+        // parameters, so round-tripping a compound predicate would erase it.
+        let compound_where = source
+            .lines()
+            .any(|line| line.trim() == "// @isabelle2rust:compound_where");
+        let (parsed, analysis_facts) = if raw_module || compound_where {
+            (None, source_facts())
+        } else {
+            match parse_rust_source(&source, module_name.clone()) {
+                Ok(module) => (Some(module), None),
+                Err(err) => {
+                    eprintln!(
+                        "warning: passing {} through unoptimized ({err})",
+                        source_path.display()
+                    );
+                    (None, source_facts())
+                }
             }
         };
 

@@ -69,7 +69,8 @@ datatype stmt =
      datatype group (e.g. single-constructor `RBT.rbt` needing two closures) would
      overflow. Packing every closure impl of a group into one InstGroup keeps the
      datatype group's output at two statements (Datas + InstGroup). *)
-  | InstGroup of ((class * string) * ((vname * sort) list * (string * Code_Symbol.T) list)) list;
+  | InstGroup of ((class * string) * ((vname * sort) list * (string * Code_Symbol.T) list)) list
+  | With_Inst of stmt * stmt;
 
 (** Join Pretty.T items with ", " using fixed spaces (no line breaks).
     Reprocesses Pretty.commas output to replace soft breaks with hard spaces. **)
@@ -501,7 +502,8 @@ fun print_rust_stmt class_syntax tyco_syntax const_syntax reserved is_constr der
   box_table phantom_table
   lookup_constant_typeco lookup_constructor_fields lookup_datatype is_single_constr lookup_constant_fun
   lookup_constant_decl
-  lookup_method_class inst_method_info lookup_class_methods constr_method_of =
+  lookup_method_class inst_method_info lookup_class_methods constr_method_of
+  function_predicates instance_predicates =
   let
     val deresolve_const = deresolve o Constant;
     val deresolve_typco = deresolve o Type_Constructor;
@@ -565,6 +567,11 @@ fun print_rust_stmt class_syntax tyco_syntax const_syntax reserved is_constr der
           SOME (_, pr) => Pretty.unformatted_string_of (pr print_typ_gen NOBR [])
         | NONE => deresolve (Type_Constructor t));
     fun print_typ fxy ty = print_typ_gen fxy ty;
+    fun print_compound_bound (ty, cls) =
+      rust_open [print_typ NOBR ty, str ": ", str (class_name cls)];
+    val compound_bounds_marker = str "// @isabelle2rust:compound_where";
+    fun mark_compound_bounds [] p = p
+      | mark_compound_bounds _ p = Pretty.chunks [compound_bounds_marker, p];
     fun print_dicttyp (class, ty) = print_tyco_expr (Type_Class class, []); (*omit generic param Self*)
     (** Print one Rust generic bound from an Isabelle type variable and sort.
         The result is shared by function where-clauses and impl headers. Every
@@ -1745,11 +1752,41 @@ fun print_type_param_bound (vname, sort) =
                 else drop_shape_arguments (given - n) result) end
           | NONE => NONE)
       | _ => NONE);
+    (* Probe the active mappings with distinct holes to preserve argument order.
+       A registered printer that cannot handle a probe still uses its ordinary
+       printing path when invoked with the real terms and types. *)
+    fun native_syntax render expected =
+      (case Exn.capture (fn () =>
+          String.translate (fn c => if Char.isSpace c then "" else String.str c)
+            (Pretty.unformatted_string_of (render ()))) () of
+        Exn.Res text => text = expected
+      | Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else false);
+    fun native_const name slots expected =
+      (case const_syntax name of
+        SOME (arity, Complex_printer print) =>
+          arity = length slots andalso native_syntax (fn () =>
+            print (fn _ => fn _ => fn IVar (SOME v) => str v
+              | _ => error "Unexpected term in Rust syntax probe")
+              NONE reserved NOBR (map (fn v => (IVar (SOME v), ITyVar v)) slots))
+            expected
+      | _ => false);
+    val use_native_tuple =
+      not (is_constr (Constant "Product_Type.Pair")) andalso
+        (case tyco_syntax "Product_Type.prod" of
+          SOME (2, print) =>
+            native_syntax (fn () =>
+              print (fn _ => fn ITyVar v => str v
+                | _ => error "Unexpected type in Rust syntax probe")
+                NOBR [ITyVar "First", ITyVar "Second"]) "(First,Second)"
+        | _ => false) andalso
+        native_const "Product_Type.Pair" ["first", "second"] "(first,second)";
+    val use_native_if =
+      native_const "HOL.If" ["cond", "yes", "no"] "ifcond{yes}else{no}";
     (** Shared constructor-pattern helpers. They recognize native tuple syntax,
         recover constructor metadata, append phantom markers and allocate fresh
         binders for Box fields. Each helper returns only printing metadata; the
         callers retain their distinct shallow/frontier matching behavior. **)
-    fun is_native_tuple (Constant "Product_Type.Pair") = true
+    fun is_native_tuple (Constant "Product_Type.Pair") = use_native_tuple
       | is_native_tuple _ = false;
     (* Adapted nullary boolean constructors retain their registered literal
        syntax even though code adaptation removes their Datatypecons nodes. *)
@@ -2663,7 +2700,9 @@ fun print_type_param_bound (vname, sort) =
           in
             (case (name, ts) of
               ("String.Code.abort", _) =>
-                if length ts < 2 then
+                if is_some (tyco_syntax "String.literal") andalso is_some (const_syntax name)
+                then print_registered_syntax ()
+                else if length ts < 2 then
                   (* An unapplied abort is a function value. Reuse ordinary
                      eta expansion/capture handling until both protocol
                      arguments (message and delayed fallback) are available. *)
@@ -2718,13 +2757,16 @@ fun print_type_param_bound (vname, sort) =
                       rust_parens [printed_abort]]
                   end
             | ("Product_Type.Pair", [left, right]) =>
-                rust_term_parens [left, right]
-                  (print_args rust_delimited expected_args [left, right])
+                if use_native_tuple then
+                  rust_term_parens [left, right]
+                    (print_args rust_delimited expected_args [left, right])
+                else print_registered_syntax ()
             | ("HOL.If", [cond, then_t, else_t]) =>
-                rust_block_expr context (rust_if
+                if use_native_if then rust_block_expr context (rust_if
                   (print_term NONE some_thm vars rust_condition cond)
                   (print_term expected some_thm vars rust_tail then_t)
                   (print_term expected some_thm vars rust_tail else_t))
+                else print_registered_syntax ()
             | _ => print_registered_syntax ())
           end
       | _ => brackify fxy (print_app_expr some_thm vars app))
@@ -3329,7 +3371,7 @@ fun print_type_param_bound (vname, sort) =
             (into as Rust_Tyco (tyco', dst)) =
           if tyco <> tyco' orelse length src <> length dst then
             error "Rust container conversion changed the HOL type"
-          else if tyco = "Product_Type.prod" then
+          else if tyco = "Product_Type.prod" andalso use_native_tuple then
             let
               val names = map_index (fn (i, _) => str ("field" ^ Int.toString i)) src;
               val fields = map2 (fn (a, b) => fn v => convert active a b v)
@@ -3760,9 +3802,11 @@ fun print_type_param_bound (vname, sort) =
               end;
             (* impl methods carry no generics/where-clause of their own; the bounds
                live on the surrounding impl header (printed by the Inst stmt). *)
+            val compound_bounds =
+              if is_impl then [] else map print_compound_bound (function_predicates (Constant const));
             val (generics, trait_bounds) =
               if is_impl then ([], [])
-              else print_generics_and_traits vs ty;
+              else apsnd (fn bounds => bounds @ compound_bounds) (print_generics_and_traits vs ty);
             (** Prepare one equation for standalone printing. The input is a
                 Thingol equation; the result contains its patterns, body, theorem
                 metadata and a typed Rust variable context shared by arm/direct
@@ -4124,7 +4168,7 @@ fun print_type_param_bound (vname, sort) =
                             (map (print_eqn result_expected) eqs
                               @ [rust_arm (str "_") (str "panic!(\"non-exhaustive match\")")]))
               in
-                rust_fn sig_head trait_bounds [body]
+                mark_compound_bounds compound_bounds (rust_fn sig_head trait_bounds [body])
               end;
             val prolog =
               case impl_method
@@ -4195,9 +4239,8 @@ fun print_type_param_bound (vname, sort) =
               in
                 if delta > 0 then
                   let
-                    val newvars =
-                      List.tabulate (delta, fn i =>
-                        IVar (SOME ("eta_arg_" ^ string_of_int i)))
+                    val names = Name.make_context (fold add_distinct_varnames (t :: ts) []);
+                    val newvars = map (IVar o SOME) (Name.invent names "eta_arg" delta);
                   in
                     ((ts @ newvars,
                       fold (fn v => fn body => body `$ v) newvars t), some_thm)
@@ -4216,15 +4259,14 @@ fun print_type_param_bound (vname, sort) =
                        the class method returns that entire function as Self.
                        Fold those variables back into a lambda so only the class
                        parameter's own arguments remain Rust method parameters.
-                       Non-variable trailing patterns retain their original form;
-                       contracting those would require a pattern match inside the
-                       returned closure and is not a pointwise instance equation. *)
+                       A non-variable trailing pattern would require a match
+                       inside the returned closure. *)
                   in
                     if length value_vars = extra
                     then ((method_ts,
                       (ListPair.zip (value_vars, value_tys)) `|==> (t, ret_ty)),
                       some_thm)
-                    else ((ts, t), some_thm)
+                    else error "Cannot normalize a Rust instance equation with a trailing pattern"
                   end
                 else ((ts, t), some_thm)
               end;
@@ -4396,13 +4438,18 @@ fun print_type_param_bound (vname, sort) =
                         in SOME (print_method_sig nm mty cls_v tail) end)
                       all_cps)
           in
-            rust_block header (map print_method real_methods @ stub_methods)
+            let
+              val bounds = map print_compound_bound (instance_predicates class tyco vs);
+              val body = map print_method real_methods @ stub_methods;
+            in mark_compound_bounds bounds (rust_fn header bounds body) end
           end;
     (** Top-level statement dispatcher: routes each stmt variant to its printer.
         Exc -> exception stub, Val -> single binding, Funs -> function group,
         Datas -> enum declarations, Class -> trait declaration, Inst -> impl block. **)
     (*fun print_stmt: Code_Namespace.export -> stmt -> Pretty.T list * Pretty.T*)
-     fun print_stmt _ (Exc (const, ((vs, ty), n))) =
+     fun print_stmt export (With_Inst (binding, inst)) =
+          pair [] (Pretty.chunks2 [snd (print_stmt export binding), snd (print_stmt export inst)])
+     | print_stmt _ (Exc (const, ((vs, ty), n))) =
           let
             val typs = extract_typ print_typ ty
             val param_typs = take n typs
@@ -4925,14 +4972,18 @@ fun rust_program_of_program ctxt module_name reserved identifiers
       | (class_stmt :: _) => [SOME (apsnd Class class_stmt)]);
     (** Dispatch statement groups by kind to the appropriate modify_* handler.
         Filters out case combinators from function stmts. **)
+    fun combine_stmts bindings instances =
+      (case (bindings, instances) of
+        ([SOME (export, binding)], SOME (_, inst) :: rest) =>
+          SOME (export, With_Inst (binding, inst)) :: rest
+      | _ => instances @ bindings);
     fun modify_stmts ([stmt as (sym, (export, stmt' as Code_Thingol.Fun _))]) =
           if Code_Thingol.is_case stmt' then []
-          else if is_inst_method sym
-          then (case repr_inst sym of SOME data => [emit_inst export sym data] | NONE => [])
-          else [modify_fun stmt]
+          else combine_stmts (if is_inst_method sym then [] else [modify_fun stmt])
+            (emit_insts [stmt])
       | modify_stmts (stmts as ((_, (_, Code_Thingol.Fun _)) :: _)) =
           let val normal = keep_normal stmts
-          in emit_insts stmts @ (if null normal then [] else modify_funs normal) end
+          in combine_stmts (modify_funs normal) (emit_insts stmts) end
       | modify_stmts ((stmts as (_, (_, Code_Thingol.Datatypecons _)) :: _)) =
           modify_datatypes stmts
       | modify_stmts ((stmts as (_, (_, Code_Thingol.Datatype _)) :: _)) =
@@ -4950,7 +5001,7 @@ fun rust_program_of_program ctxt module_name reserved identifiers
              Rust body, but its Fun siblings still need the same reconstruction
              and ordinary-function emission as a Fun-led group. *)
           let val normal = keep_normal stmts
-          in emit_insts stmts @ (if null normal then [] else modify_funs normal) end
+          in combine_stmts (modify_funs normal) (emit_insts stmts) end
       | modify_stmts stmts = error ("Illegal mutual dependencies: " ^
           (Library.commas o map (Code_Symbol.quote ctxt o fst)) stmts);
   in
@@ -5037,6 +5088,30 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
         | NONE => NONE)
       end;
 
+    (* Registered projections also occur as ordinary, specialized functions.
+       A dictionary node is what makes a trait implementation necessary. *)
+    fun needs_instance tyco cls =
+      Code_Symbol.Graph.defined program (Class_Instance (tyco, cls));
+
+    (* The live equation payload is shared by instance reconstruction and the
+       call analysis. Neither inactive equations nor removed syntax can add
+       requirements to the generated Rust. *)
+    fun fold_active_terms f raw_eqs =
+      fold (fn ((ts, body), (_, active)) =>
+        if active then fold f ts #> f body else I) raw_eqs;
+    fun function_eqs sym =
+      (case Code_Symbol.Graph.get_node program sym of
+        Code_Thingol.Fun ((_, raw_eqs), _) => raw_eqs
+      | _ => [])
+      handle Code_Symbol.Graph.UNDEF _ => [];
+    fun add_term_dicts term bounds =
+      fold_distinct_iterm_constants
+        (fn {dicts, ...} => add_distinct_dict_vars dicts) term bounds;
+    fun merge_named_bounds bounds vs =
+      fold (fn (v, class) =>
+        map (fn (v', sort) =>
+          if v = v' then (v', insert (op =) class sort) else (v', sort)))
+        bounds vs;
     (* Reconstruct type-class instances from the specialized projection functions
         Isabelle supplies alongside their dictionary dependency metadata. *)
     val projected_inst_methods =
@@ -5057,24 +5132,9 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
            `Dict_Var` for `B: Equal`.  Rust type-checks every emitted method body,
            so retain those operational dictionaries in the reconstructed impl
            header instead of relying only on the method typescheme's sorts. *)
-        fun add_term_dicts term bounds =
-          fold_distinct_iterm_constants
-            (fn {dicts, ...} => add_distinct_dict_vars dicts) term bounds;
-        fun method_body_bounds sym =
-          (case Code_Symbol.Graph.get_node program sym of
-            Code_Thingol.Fun ((_, raw_eqs), _) =>
-              fold (fn ((ts, body), (_, active)) =>
-                if active
-                then fold add_term_dicts ts #> add_term_dicts body
-                else I) raw_eqs []
-          | _ => [])
-          handle Code_Symbol.Graph.UNDEF _ => [];
         fun add_method_body_bounds sym vs =
-          fold (fn (v, class) =>
-            map (fn (v', sort) =>
-              if v = v' then (v', insert (op =) class sort)
-              else (v', sort)))
-            (method_body_bounds sym) vs;
+          if null vs then vs
+          else merge_named_bounds (fold_active_terms add_term_dicts (function_eqs sym) []) vs;
       in
         map_filter (fn ((sym, stmt), _) =>
           case (sym, stmt) of
@@ -5094,7 +5154,7 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
                           val cps = map fst (class_classparams cls) @ projected_classparams cls;
                           val vs' = add_method_body_bounds sym vs;
                         in
-                          if member (op =) cps cp
+                          if needs_instance tyc cls andalso member (op =) cps cp
                           then SOME ((cls, tyc), (cls, tyc, vs', cp, sym))
                           else NONE
                         end
@@ -5138,8 +5198,6 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
         | _ => []) stmt_list;
     val inst_methods = projected_inst_methods @ mapped_primitive_methods;
 
-    (** All instance-method constants (suppressed as standalone functions). **)
-    val inst_method_syms = map (fn (_, (_, _, _, _, sym)) => sym) inst_methods;
     (** Return direct or transitive superclasses from the program class graph.
         Missing class nodes contribute no edges; the closure contains each class
         once and excludes the starting class unless reached through a cycle. **)
@@ -5202,118 +5260,190 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
           keys
       end;
 
-    (** A Rust `impl Derived for T` must satisfy every supertrait implemented by
-        the same `T`, including bounds that arise only from executable equations.
-        Isabelle sorts do not record such operational bounds: for example an
-        equality in a base-class method adds `A: Equal` to `impl Base for T<A>`,
-        while the derived method's typescheme may still carry an empty sort.
+    (* A specialized projection has its own executable requirements. A trait
+       impl also requires the union of its other methods' and supertraits'
+       bounds. When that union is stronger, preserve the specialized function
+       so a direct call does not acquire another method's type constraints. *)
+    val projected_vs = Code_Symbol.Table.make
+      (map (fn (_, (_, _, vs, _, sym)) => (sym, vs)) projected_inst_methods);
+    val polymorphic_functions =
+      map_filter (fn ((sym, stmt), _) =>
+        (case stmt of
+          Code_Thingol.Fun (((vs, _), eqs), _) =>
+            if null vs orelse Code_Thingol.is_case stmt then NONE
+            else
+              let
+                val calls = fold_active_terms
+                  (fold_distinct_iterm_constants
+                    (fn {sym, typargs, ...} =>
+                      if null typargs then I else cons (sym, typargs))) eqs [];
+                val seed = the_default vs (Code_Symbol.Table.lookup projected_vs sym);
+              in SOME (sym, (vs, seed, calls)) end
+        | _ => NONE)) stmt_list;
 
-        Collect every explicit transitive superclass impl for the same canonical
-        Rust type and merge its per-parameter sorts into the derived impl header.
-        Matching parameters by position follows the shared type-constructor
-        application used by all of these instances; unrelated class impls are not
-        considered, so their implementation-only bounds do not leak across the
-        instance graph. **)
-    val inst_table_seed =
+    val declared_function_sorts = Code_Symbol.Table.make
+      (map (fn (sym, (vs, _, _)) => (sym, vs)) polymorphic_functions);
+    fun implied_classes sort = sort @ maps superclass_closure sort;
+    fun executable_sorts sym vs =
+      if Code_Symbol.Table.defined projected_vs sym then vs
+      else
+        (* Thingol has already propagated the logical dictionary obligations.
+           Only extra Rust requirements need to be re-instantiated at calls. *)
+        (case Code_Symbol.Table.lookup declared_function_sorts sym of
+          SOME declared => map2 (fn (_, sort) => apsnd
+            (filter_out (member (op =) (implied_classes sort)))) declared vs
+        | NONE => vs);
+    fun instance_key cls tyco = (cls, canon_tyco tyco);
+    fun instance_bounds table predicates =
+      map (fn (repr, ((cls, tyco), (vs, _))) =>
+        (instance_key cls tyco, (repr, (vs,
+          the_default [] (AList.lookup (op =) predicates (instance_key cls tyco)))))) table;
+    fun substitute_type subst root =
       let
-        fun add_super_bounds (repr_sym, ((cls, tyc), (vs, methods))) =
-          let
-            val supers = superclass_closure cls;
-            val inherited =
-              map_filter (fn (_, ((super, super_tyc), (super_vs, _))) =>
-                if member (op =) supers super
-                    andalso canon_tyco super_tyc = canon_tyco tyc
-                then SOME super_vs
-                else NONE)
-                inst_table_base;
-            val vs' = fold merge_vs inherited vs;
-          in
-            (repr_sym, ((cls, tyc), (vs', methods)))
-          end;
-      in map add_super_bounds inst_table_base end;
+        val memo = Unsynchronized.ref Symtab.empty;
+        fun substitute (ITyVar v) = the_default (ITyVar v) (AList.lookup (op =) subst v)
+          | substitute (ty as (tyco `%% tys)) =
+              (case AList.lookup pointer_eq (the_default [] (Symtab.lookup (!memo) tyco)) ty of
+                SOME value => value
+              | NONE =>
+                  let
+                    val value = tyco `%% map substitute tys;
+                    val _ = memo := Symtab.map_default (tyco, []) (cons (ty, value)) (!memo);
+                  in value end);
+      in substitute root end;
+    fun rename_predicates from into =
+      if length from = length into
+      then map (apfst (substitute_type (map fst from ~~ map (ITyVar o fst) into)))
+      else K [];
 
-    (** Rust bounds introduced by one reconstructed impl become requirements of
-        every generated body that calls that impl, even when Isabelle's logical
-        dictionary does not contain them.  Predicate order is the representative
-        case: the executable strict-order method adds `A: Enum` to `Ord for
-        Pred<A>`; both `Equal for Pred<A>` and the standalone `contained` helper
-        call that Ord impl and must therefore inherit `A: Enum` as well.
-
-        Recover these dependencies from instance-method IConst occurrences.  The
-        callee's merged impl variables align with the occurrence's `typargs`; a
-        required class is propagated only when the actual argument is one of the
-        caller's own type variables.  Repeating to a fixed point also covers a
-        short chain of reconstructed method calls without leaking bounds from
-        unrelated concrete type arguments. **)
-    fun method_bounds_lookup table =
-      maps (fn (_, (_, (vs, methods))) =>
-        map (fn (_, method_sym) => (method_sym, vs)) methods) table;
-    fun add_called_const_bounds method_bounds {sym, typargs, ...} bounds =
-      (case AList.lookup (op =) method_bounds sym of
-            SOME callee_vs =>
-              if length callee_vs = length typargs
-              then fold (fn ((_, sort), actual_ty) =>
-                (case actual_ty of
-                  ITyVar v => fold (fn class =>
-                    insert (op =) (v, class)) sort
-                | _ => I)) (ListPair.zip (callee_vs, typargs)) bounds
-              else bounds
-          | NONE => bounds);
-    fun add_called_term_bounds method_bounds term bounds =
-      fold_distinct_iterm_constants (add_called_const_bounds method_bounds) term bounds;
-    fun called_function_bounds method_bounds sym =
-      (case Code_Symbol.Graph.get_node program sym of
-        Code_Thingol.Fun ((_, raw_eqs), _) =>
-          fold (fn ((ts, body), (_, active)) =>
-            if active
-            then fold (add_called_term_bounds method_bounds) ts #>
-              add_called_term_bounds method_bounds body
-            else I) raw_eqs []
-      | _ => [])
-      handle Code_Symbol.Graph.UNDEF _ => [];
-    fun merge_named_bounds bounds vs =
-      fold (fn (v, class) =>
-        map (fn (v', sort) =>
-          if v = v' then (v', insert (op =) class sort) else (v', sort)))
-        bounds vs;
-    (* Called-body requirements use the implementing method's own variable
-       names. The representative impl may use different names for the same
-       constructor slots, so collect sorts in the source method's parameter
-       order and merge them positionally, just like the original method sorts.
-       Ordinary function signatures continue to use their own named bounds. *)
-    fun called_method_vs method_bounds sym =
-      (case Code_Symbol.Graph.get_node program sym of
-        Code_Thingol.Fun (((source_vs, _), _), _) =>
-          merge_named_bounds (called_function_bounds method_bounds sym)
-            (map (apsnd (K [])) source_vs)
-      | _ => [])
-      handle Code_Symbol.Graph.UNDEF _ => [];
-    fun close_instance_bounds table =
+    (* A recursive call can refine a type argument by wrapping it in new
+       constructors. Only finite substitutions are allowed to circulate a
+       residual compound obligation in an SCC; ordinary sort propagation
+       always reduces through known instances to a finite set of variables. *)
+    val components = Lazy.lazy (fn () => Code_Symbol.Graph.strong_conn program
+      |> map_index (fn (i, syms) => map (fn sym => (sym, i)) syms)
+      |> flat |> Code_Symbol.Table.make);
+    fun in_same_component left right =
       let
-        val method_bounds = method_bounds_lookup table;
-        val table' = map (fn (repr_sym, ((class, tyco), (vs, methods))) =>
-          let
-            val vs' = fold (fn (_, method_sym) =>
-              merge_vs (called_method_vs method_bounds method_sym)) methods vs;
-          in (repr_sym, ((class, tyco), (vs', methods))) end) table;
+        val index = Lazy.force components;
       in
-        if table' = table then table else close_instance_bounds table'
+        (case (Code_Symbol.Table.lookup index left, Code_Symbol.Table.lookup index right) of
+          (SOME a, SOME b) => a = b | _ => false)
       end;
-    val inst_table = close_instance_bounds inst_table_seed;
-    val final_method_bounds = method_bounds_lookup inst_table;
-    fun operational_function_vs sym vs =
-      merge_named_bounds (called_function_bounds final_method_bounds sym) vs;
+    fun add_residual ty cls =
+      if null (itype_variables ty) then I else apsnd (insert (op =) (ty, cls));
+    fun carry_predicates caller callee subst =
+      fold (fn (ty, cls) =>
+        let
+          val instantiated = substitute_type subst ty;
+          fun grows v =
+            (case AList.lookup (op =) subst v of
+              SOME (actual as (_ `%% _)) => not (null (itype_variables actual))
+            | _ => false);
+          val _ = if exists grows (itype_variables ty) andalso in_same_component caller callee
+            then error ("Rust target cannot infer a finite compound trait bound for recursive call " ^
+              Code_Symbol.quote ctxt callee)
+            else ();
+        in add_residual instantiated cls end);
 
-    (** Map each reconstructed instance-method constant to (tyco, classparam):
-        the concrete type it is implemented for and the trait method it realizes.
-        Used at call sites to emit `Tyco::<trait_method>(..)`. Built from the FULL
-        (pre-dedup) set so that a call to a dropped duplicate's method still
-        resolves -- the call site canonicalizes the tyco (-> BigInt) and lands on
-        the surviving impl. **)
+    (* Resolve a compound requirement against the emitted impl header, recursing
+       into its strictly smaller type arguments. Keep the original Rust
+       predicate when an external or unreachable instance has no emitted impl. *)
+    fun add_type_bound caller instances seen cls (ITyVar v) = apfst (insert (op =) (v, cls))
+      | add_type_bound caller instances seen cls (ty as (tyco `%% tys)) = fn bounds =>
+          let
+            val key = (cls, tyco);
+            val previous = the_default [] (AList.lookup (op =) (!seen) key);
+          in
+            if member pointer_eq previous ty then bounds
+            else
+              let
+                val _ = seen := AList.update (op =) (key, ty :: previous) (!seen);
+                val add =
+                  (case AList.lookup (op =) instances (instance_key cls tyco) of
+                    SOME (repr, requirements) => add_requirements caller instances seen repr requirements tys
+                  | NONE =>
+                      if null (class_classparams cls) andalso is_none (class_syntax cls)
+                      then fold (fn super =>
+                        add_type_bound caller instances seen super ty) (direct_superclasses cls)
+                      else add_residual ty cls);
+              in add bounds end
+          end
+    and add_requirements caller instances seen callee (vs, predicates) tys =
+      if length vs = length tys
+      then fold (fn ((_, sort), ty) =>
+        fold (fn cls => add_type_bound caller instances seen cls ty) sort) (vs ~~ tys)
+        #> carry_predicates caller callee (map fst vs ~~ tys) predicates
+      else I;
+
+    (* Solve ordinary function and impl requirements together. Variable sorts
+       range over a finite set; residual predicates circulate through recursive
+       components only by renaming or by getting instantiated to closed types. *)
+    fun close_bounds functions table predicates =
+      let
+        val instances = instance_bounds table predicates;
+        fun propagate caller seen (callee, tys) =
+          (case Code_Symbol.Table.lookup functions callee of
+            SOME (vs, residuals) =>
+              add_requirements caller instances seen callee (executable_sorts callee vs, residuals) tys
+          | NONE => I);
+        val functions' = fold (fn (sym, (_, _, calls)) =>
+          let
+            val seen = Unsynchronized.ref [];
+            val (bounds, residuals) = fold (propagate sym seen) calls ([], []);
+          in Code_Symbol.Table.map_entry sym (fn (vs, old) =>
+            (merge_named_bounds bounds vs, fold (insert (op =)) residuals old)) end)
+          polymorphic_functions functions;
+        val (table', predicates') = split_list (map (fn (repr, ((cls, tyco), (vs, methods))) =>
+          let
+            val supers = map_filter (fn super =>
+              Option.map snd (AList.lookup (op =) instances (instance_key super tyco)))
+              (superclass_closure cls);
+            val requirements = supers @ map_filter (Code_Symbol.Table.lookup functions' o snd) methods;
+            val vs' = fold (merge_vs o fst) requirements vs;
+            val key = instance_key cls tyco;
+            val old = the_default [] (AList.lookup (op =) predicates key);
+            val retained = fold (fn (source, ps) =>
+              fold (insert (op =)) (rename_predicates source vs ps)) requirements old;
+          in ((repr, ((cls, tyco), (vs', methods))), (key, retained)) end) table);
+      in
+        if Code_Symbol.Table.dest functions' = Code_Symbol.Table.dest functions andalso
+            table' = table andalso predicates' = predicates
+        then (functions', table', predicates')
+        else close_bounds functions' table' predicates'
+      end;
+    val (function_bounds, inst_table, impl_predicates) = close_bounds
+      (Code_Symbol.Table.make (map (apsnd (fn (_, seed, _) => (seed, []))) polymorphic_functions))
+      inst_table_base [];
+    fun operational_function_vs sym vs =
+      the_default vs (Option.map fst (Code_Symbol.Table.lookup function_bounds sym));
+    fun function_predicates sym =
+      the_default [] (Option.map snd (Code_Symbol.Table.lookup function_bounds sym));
+    val final_instance_bounds = instance_bounds inst_table impl_predicates;
+    fun instance_predicates cls tyco vs =
+      (case AList.lookup (op =) final_instance_bounds (instance_key cls tyco) of
+        SOME (_, (shared, predicates)) => rename_predicates shared vs predicates
+      | NONE => []);
+    fun needs_specialized_function cls tyco sym =
+      (case (Code_Symbol.Table.lookup function_bounds sym,
+          AList.lookup (op =) final_instance_bounds (instance_key cls tyco)) of
+        (SOME (own, own_predicates), SOME (_, (shared, shared_predicates))) =>
+          length own = length shared andalso
+            (exists (fn ((_, own_sort), (_, shared_sort)) =>
+              let val implied = own_sort @ maps superclass_closure own_sort;
+              in exists (not o member (op =) implied) shared_sort end) (own ~~ shared)
+            orelse exists (not o member (op =) own_predicates)
+              (rename_predicates shared own shared_predicates))
+      | _ => false);
+
     val inst_method_lookup =
-      maps (fn (_, ((_, tyc), (_, methods))) =>
-        map (fn (cp, msym) => (msym, (tyc, cp))) methods) inst_table_all;
-    fun inst_method_info sym = AList.lookup (op =) inst_method_lookup sym;
+      maps (fn (_, ((cls, tyco), (_, methods))) =>
+        map_filter (fn (cp, sym) =>
+          if needs_specialized_function cls tyco sym then NONE
+          else SOME (sym, (tyco, cp))) methods) inst_table_all;
+    val inst_method_syms = map fst inst_method_lookup;
+    val inst_method_index = Code_Symbol.Table.make inst_method_lookup;
+    fun inst_method_info sym = Code_Symbol.Table.lookup inst_method_index sym;
 
     (** Constructor-backed instance methods. A class method whose `int`-style
         instance is realised by a `code_datatype` constructor — e.g. `0::int`,
@@ -5357,7 +5487,11 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
                     NONE => NONE
                   | SOME (cls, carrier, cp) =>
                       if carrier = parent andalso
-                          member (op =) (map fst (class_classparams cls)) cp
+                          member (op =) (map fst (class_classparams cls)) cp andalso
+                          (needs_instance carrier cls orelse
+                            exists (fn (_, ((child, tyco), _)) =>
+                              canon_tyco carrier = canon_tyco tyco andalso
+                              member (op =) (superclass_closure child) cls) inst_table)
                       then SOME (cls, parent, cp, sym) else NONE
                 end
           | _ => NONE)
@@ -5948,11 +6082,12 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
           (case Exn.result make () of
             Exn.Res text => text
           | Exn.Exn e => "<Thingol diagnostic unavailable: " ^ General.exnName e ^ ">");
-        fun sym_text () = diagnostic_text (fn () => Code_Debug_Info.print_debug_info_sym sym);
-        fun stmt_text () = diagnostic_text (fn () =>
-          Code_Debug_Info.print_debug_info_thingol_stmt (get_node program sym));
+        val sym_text = Lazy.lazy (fn () =>
+          diagnostic_text (fn () => Code_Debug_Info.print_debug_info_sym sym));
+        val stmt_text = Lazy.lazy (fn () =>
+          diagnostic_text (fn () => Code_Debug_Info.print_debug_info_thingol_stmt (get_node program sym)));
         val _ = if getenv "AFP_RUST_QUIET" = "1" then Exn.Res ()
-          else Exn.result (fn () => tracing ("[Thingol] " ^ sym_text () ^ ": " ^ stmt_text ())) ()
+          else Exn.result (fn () => tracing ("[Thingol] " ^ Lazy.force sym_text ^ ": " ^ Lazy.force stmt_text)) ()
         (* A native type mapping can erase the distinction between two HOL
            instance carriers. Emitting just the first implementation would then
            silently redirect both dictionaries to one operation. Compare complete
@@ -5976,7 +6111,8 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
                   box_table phantom_table
                   lookup_constant_typeco lookup_constructor_fields lookup_datatype
                   is_single_constr lookup_constant_fun lookup_constant_decl lookup_method_class
-                  inst_method_info lookup_class_methods constr_method_of;
+                  inst_method_info lookup_class_methods constr_method_of
+                  function_predicates instance_predicates;
                 fun rendered (_, inst) =
                   Pretty.unformatted_string_of (#2 (canonical_print export (Inst inst)));
                 val bodies = map rendered candidates;
@@ -5989,10 +6125,13 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
                   "Use distinct target types (for numeric types, Rust_Source_BigInt_Setup).")
               end
           end;
-        val _ = (case stmt of
-          Inst inst => validate_instance_aliases inst
-        | InstGroup insts => List.app validate_instance_aliases insts
-        | _ => ());
+        fun validate stmt =
+          (case stmt of
+            Inst inst => validate_instance_aliases inst
+          | InstGroup insts => List.app validate_instance_aliases insts
+          | With_Inst (_, inst) => validate inst
+          | _ => ());
+        val _ = validate stmt;
         val r = Exn.result (fn () =>
           (print_rust_stmt
             class_syntax tyco_syntax const_syntax (make_vars reserved_syms)
@@ -6000,14 +6139,15 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
             box_table phantom_table
             lookup_constant_typeco lookup_constructor_fields lookup_datatype is_single_constr lookup_constant_fun
             lookup_constant_decl
-            lookup_method_class inst_method_info lookup_class_methods constr_method_of)
+            lookup_method_class inst_method_info lookup_class_methods constr_method_of
+            function_predicates instance_predicates)
             export stmt
           |> apfst (K NONE)) ()
         val _ = Exn.result (fn () =>
           (case r of
-            Exn.Exn e => warning ("RUST-STMT-CRASH at sym: " ^ sym_text ()
+            Exn.Exn e => warning ("RUST-STMT-CRASH at sym: " ^ Lazy.force sym_text
               ^ "\n  exn: " ^ General.exnMessage e
-              ^ "\n  stmt: " ^ stmt_text ())
+              ^ "\n  stmt: " ^ Lazy.force stmt_text)
           | _ => ())) ()
       in
         Exn.release r
@@ -6041,7 +6181,8 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
     val all_modules = distinct (op =) (include_modules @ modules)
     val unused_modules = subtract (op =) modules raw_modules
     val include_srcs = map (fn (name, body) =>
-      (["src", name ^ rust_extension], body)) includes
+      (["src", name ^ rust_extension],
+        Pretty.chunks [str "// @isabelle2rust:raw_code_module", body])) includes
     val generated_srcs = ListPair.zip
       (map (fn x => ["src", x^rust_extension]) modules,
       map (rust_layout o snd) ps)

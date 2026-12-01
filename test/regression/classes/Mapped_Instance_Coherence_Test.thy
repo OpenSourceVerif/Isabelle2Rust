@@ -14,8 +14,9 @@ begin
 fun audit_mark_audit_right :: "audit_right => bool" where "audit_mark_audit_right (AuditRight x) = (\<not>x)"
 instance ..
 end
-definition audit_left_read :: "bool => bool" where "audit_left_read b = audit_mark (AuditLeft b)"
-definition audit_right_read :: "bool => bool" where "audit_right_read b = audit_mark (AuditRight b)"
+definition audit_generic_mark :: "'a::audit_mark => bool" where "audit_generic_mark x = audit_mark x"
+definition audit_left_read :: "bool => bool" where "audit_left_read b = audit_generic_mark (AuditLeft b)"
+definition audit_right_read :: "bool => bool" where "audit_right_read b = audit_generic_mark (AuditRight b)"
 code_printing
  type_constructor audit_left \<rightharpoonup> (Rust) "bool"
 | type_constructor audit_right \<rightharpoonup> (Rust) "bool"

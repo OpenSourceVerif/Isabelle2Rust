@@ -15,7 +15,15 @@ TEST_SESSION    := Rust
 TEST_ROOT_DIR   := test-root
 TEST_ROOT_FILE  := $(TEST_ROOT_DIR)/ROOT
 TEST_TIMEOUT    ?= 300
-TEST_EXTRA_SESSIONS ?= Word_Lib
+# Each isolated test session loads only the AFP sessions its theory imports.
+TEST_EXTRA_SESSIONS ?= Word_Lib $(AFP_TEST_SESSIONS)
+AFP_TEST_SESSIONS = \
+  $(if $(filter ADS_List_Equations_Test,$(TEST_THEORY)),ADS_Functor) \
+  $(if $(filter AFP_Integer_%,$(TEST_THEORY)),Affine_Arithmetic) \
+  $(if $(filter AFP_Field_Modulus_Test,$(TEST_THEORY)),Berlekamp_Zassenhaus) \
+  $(if $(filter MFOTL_String_Equations_Test,$(TEST_THEORY)),MFOTL_Checker) \
+  $(if $(filter PAC_Character_Equations_Test PAC_Literal_Equations_Test,$(TEST_THEORY)),PAC_Checker) \
+  $(if $(filter AFP_Divmod_%,$(TEST_THEORY)),Polynomial_Interpolation)
 HOL_DIR         ?= test/HOL_Codegenerator
 HOL_GCD_THEORY ?= Code_Test_Rust
 HOL_STRESS_SESSION ?= Rust-HOL-Codegenerator_Test
@@ -306,7 +314,7 @@ test:
 	    FILES="$$HOL_FILE"; \
 	  else \
 	    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
-	      FILES=$$(git ls-files -- "$(DIR)" | sed -n '/_Test\.thy$$/p' | while IFS= read -r f; do [ -f "$$f" ] && printf '%s\n' "$$f"; done | sort); \
+	      FILES=$$(git ls-files --cached --others --exclude-standard -- "$(DIR)" | sed -n '/_Test\.thy$$/p' | while IFS= read -r f; do [ -f "$$f" ] && printf '%s\n' "$$f"; done | sort); \
 	    else \
 	      FILES=$$(find "$(DIR)" -name '*_Test.thy' -type f | sort); \
 	    fi; \
