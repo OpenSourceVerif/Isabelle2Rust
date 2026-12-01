@@ -2,6 +2,15 @@
 
 Major updates and significant bug fixes are recorded here, newest first.
 
+## 2026-12-02 — RustLight byte-text export support
+
+- Let custom syntax printers resolve runtime type paths with the same
+  collision checks used for registered mappings. The RustLight byte-string
+  printer uses this for both static literals and dynamic cons operations.
+- Preserve literals passed to parameters already declared as references. This
+  allows Rust to coerce a byte string to a slice without an extra borrow.
+  The borrow regression covers both escaped and raw byte string syntax.
+
 ## 2026-12-02 — Runtime type names and aggregate borrow analysis
 
 - Resolve mapped runtime types and their constructors in the module that uses

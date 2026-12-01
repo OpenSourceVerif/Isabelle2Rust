@@ -2534,12 +2534,22 @@ impl BorrowContext {
                     .map(|id| self.callee_borrow_positions(id))
                     .unwrap_or_default();
                 if !borrow_positions.is_empty() {
+                    let declared = callee_id.as_ref().and_then(|id| self.fn_sigs.get(id));
                     let new_callee = callee.as_ref().clone();
                     let new_args: Vec<Expr> = args
                         .iter()
                         .enumerate()
                         .map(|(j, arg)| {
-                            if borrow_positions.contains(&j) {
+                            // A literal accepted by an existing reference parameter
+                            // already has the required coercion (e.g. b"x" to &[u8]).
+                            // Newly inferred borrows still use B-Call.
+                            if matches!(strip_parens(arg), Expr::Literal(_))
+                                && declared
+                                    .and_then(|(_, params, _)| params.get(j))
+                                    .is_some_and(is_reference_type)
+                            {
+                                arg.clone()
+                            } else if borrow_positions.contains(&j) {
                                 // B-Call bor position: prepare a shared argument.
                                 self.bor_transform(arg, borrow_env, orig_env, copy_generics, scope)
                             } else {
@@ -5041,6 +5051,18 @@ mod tests {
     use super::*;
     use crate::{optimize_copy, optimize_last_use, parse_rust_source};
     use rustlightast::RustCodeGenerator;
+
+    #[test]
+    fn preserves_byte_literals_at_declared_reference_parameters() {
+        let source = r##"fn view(bytes: &'static [u8]) -> &'static [u8] { bytes }
+            fn escaped() -> &'static [u8] { view(b"abc") }
+            fn raw() -> &'static [u8] { view(br#"xyz"#) }"##;
+        let mut module = parse_rust_source(source, "Test").unwrap();
+        optimize_borrow(&mut module, &HashSet::new());
+        let printed = RustCodeGenerator::new().generate_module_code(&module);
+        assert!(printed.contains(r#"view(b"abc")"#), "{printed}");
+        assert!(printed.contains(r##"view(br#"xyz"#)"##), "{printed}");
+    }
 
     fn named(name: &str) -> Type {
         Type::Named(name.to_string())
