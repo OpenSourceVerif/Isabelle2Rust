@@ -255,6 +255,10 @@ impl DerivedOrigins {
         self.all.is_empty()
     }
 
+    fn has_payload(&self) -> bool {
+        self.all.len() > self.structural.len()
+    }
+
     fn names(&self) -> &HashSet<String> {
         &self.all
     }
@@ -1132,6 +1136,8 @@ impl BorrowContext {
                 let returns_constructor =
                     in_return_ctx && self.is_constructor_callee(callee.as_ref(), scope);
                 if returns_constructor
+                    && derived.has_payload()
+                    && !demands.contains(&Demand::AggregatePayloadReturn)
                     && args
                         .iter()
                         .map(|arg| {
@@ -1365,6 +1371,8 @@ impl BorrowContext {
             // ── Aggregate expressions ────────────────────────────────────────
             Expr::Array(elems) | Expr::Tuple(elems) => {
                 if in_return_ctx
+                    && derived.has_payload()
+                    && !demands.contains(&Demand::AggregatePayloadReturn)
                     && elems
                         .iter()
                         .map(|elem| {
