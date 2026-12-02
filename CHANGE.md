@@ -2,6 +2,17 @@
 
 Major updates and significant bug fixes are recorded here, newest first.
 
+## 2026-12-02 — Short names for explicit result annotations
+
+- Route all three Stage 1 result annotations through module import resolution.
+  Emit one import of `std::convert::identity` where its name is available.
+  If a module item, another import or a local binder occupies the name, use
+  the absolute path at the affected calls.
+- Verified module collisions and parameter shadowing, empty-case and abort
+  operands, and the syntax-only export. In the full RustLight frontend all
+  1,401 annotations use the short name. Both stages round-tripped and compiled
+  the 19-file corpus with the same output as the preceding frontend revision.
+
 ## 2026-12-02 — RustLight byte-text export support
 
 - Let custom syntax printers resolve runtime type paths with the same
