@@ -49,8 +49,9 @@ val target = "Rust";
 (* Isabelle's syntax callbacks receive no module namespace. Bind the resolver
    while rendering that module; diagnostics outside it use the absolute path. *)
 val runtime_names = Thread_Data.var (): (string -> string) Thread_Data.var;
-fun runtime_type path =
+fun runtime_path path =
   (case Thread_Data.get runtime_names of SOME resolve => resolve path | NONE => path);
+val runtime_type = runtime_path;
 val heap_box = "::std::boxed::Box";
 
 fun map_runtime_type {tyco, arity, path, calls} =
@@ -837,6 +838,14 @@ fun print_type_param_bound (vname, sort) =
     fun rv_intro_base_names_for no_syntax deresolve ts (vars: rust_var_ctxt) =
       (intro_base_names_for no_syntax deresolve ts (rv_names vars), rv_types vars);
     fun rv_lookup_var vars v = lookup_var (rv_names vars) v;
+    fun typed_identity vars shape value =
+      let
+        val path = "::std::convert::identity";
+        (* Function calls share the value namespace with parameters and pattern
+           binders. A shadowed occurrence must not request a module import. *)
+        val name = if Name.is_declared (snd (rv_names vars)) "identity"
+          then path else runtime_path path;
+      in rust_open [str (name ^ "::<"), print_rust_shape shape, str ">", rust_parens [value]] end;
     fun rv_lookup_type vars v = Option.map fst (Symtab.lookup (rv_types vars) v);
     fun rv_lookup_shape vars v = Option.map snd (Symtab.lookup (rv_types vars) v);
     fun term_type vars (IConst {dom, range, ...}) = SOME (mk_fun_ty (dom, range))
@@ -1919,8 +1928,7 @@ fun print_type_param_bound (vname, sort) =
               let
                 val printed = print_term_raw effective_expected is_pseudo_fun
                   (false, box_prcs, clone_prcs) some_thm vars rust_delimited t;
-                val typed = rust_open [str "::std::convert::identity::<",
-                  print_rust_shape rust_shape, str ">", rust_parens [printed]];
+                val typed = typed_identity vars rust_shape printed;
               in if need_box then box_prcs typed else typed end
           | (_, SOME {rust_shape = target_shape as Rust_Fn _, ...}) =>
               (case term_type vars t of
@@ -2651,9 +2659,7 @@ fun print_type_param_bound (vname, sort) =
                             if equal_shape_types (shape_type rust_shape, range)
                             then rust_shape else default_rust_shape range
                         | NONE => default_rust_shape range);
-                    in rust_open [
-                      str "std::convert::identity::<", print_rust_shape result_shape,
-                      str ">", rust_parens [p]] end
+                    in typed_identity vars result_shape p end
                   else p
               | _ => p);
             (* A syntax template consumes only its declared prefix. The
@@ -2777,9 +2783,7 @@ fun print_type_param_bound (vname, sort) =
                     (* Neither the delayed fallback nor later application
                        arguments are evaluated or printed as calls on the
                        diverging result. The identity only carries its type. *)
-                    rust_open [str "::std::convert::identity::<",
-                      print_rust_shape result_shape, str ">",
-                      rust_parens [printed_abort]]
+                    typed_identity vars result_shape printed_abort
                   end
             | ("Product_Type.Pair", [left, right]) =>
                 if use_native_tuple then
