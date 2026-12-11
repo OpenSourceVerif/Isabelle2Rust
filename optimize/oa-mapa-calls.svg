@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="830" height="438" viewBox="0 0 830 438" role="img" aria-labelledby="t d"><title id="t">为什么最后还留着 mapa_copy</title><desc id="d">两幅对照图显示同一 sBPF 包关闭和开启 Borrow 后的直接调用。最终转换函数和按值转发入口都指向同一借用实现；转发入口在包内没有调用者。</desc><defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#275879" d="M0 0 10 5 0 10z"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#15715d" d="M0 0 10 5 0 10z"/></marker><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#a7591b" d="M0 0 10 5 0 10z"/></marker></defs><rect width="830" height="438" rx="12" fill="white"/>
+<text x="24" y="36" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="24" text-anchor="start">同一个 sBPF 包：Borrow 怎样改变调用边</text>
+<text x="24" y="66" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="start">箭头从调用者指向被调用者。图中只画与这个入口有关的调用。</text>
+<text x="24" y="110" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="19" text-anchor="start">关闭 Borrow</text>
+<text x="176" y="110" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="start">保留 Copy 优化</text>
+<rect x="34" y="133" width="282" height="48" rx="8" fill="#f0f5fa" stroke="#8ba9bb" stroke-width="1.4"/>
+<text x="175.0" y="163" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="650" font-size="17" text-anchor="middle">int_to_u8_list</text>
+<rect x="492" y="133" width="270" height="48" rx="8" fill="#f0f5fa" stroke="#8ba9bb" stroke-width="1.4"/>
+<text x="627.0" y="163" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="650" font-size="17" text-anchor="middle">mapa_copy</text>
+<path d="M316 157 H488" fill="none" stroke="#275879" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="488.0,157.0 479.0,153.0 479.0,161.0" fill="#275879"/>
+<path d="M24 205 H806" stroke="#d3dee4"/>
+<text x="24" y="241" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="19" text-anchor="start">开启 Borrow</text>
+<text x="176" y="241" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="start">相同输入，默认 OA</text>
+<rect x="34" y="266" width="282" height="48" rx="8" fill="#f0f5fa" stroke="#8ba9bb" stroke-width="1.4"/>
+<text x="175.0" y="296" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="650" font-size="17" text-anchor="middle">int_to_u8_list_borrowed</text>
+<rect x="492" y="266" width="270" height="48" rx="8" fill="#f0f5fa" stroke="#8ba9bb" stroke-width="1.4"/>
+<text x="627.0" y="296" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="650" font-size="17" text-anchor="middle">mapa_copy_borrowed</text>
+<path d="M316 290 H488" fill="none" stroke="#275879" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="488.0,290.0 479.0,286.0 479.0,294.0" fill="#275879"/>
+<rect x="34" y="348" width="282" height="48" rx="8" fill="#fff5e6" stroke="#d7a572" stroke-width="1.4"/>
+<text x="175.0" y="378" fill="#a7591b" font-family="Menlo,Consolas,monospace" font-weight="650" font-size="17" text-anchor="middle">mapa_copy</text>
+<path d="M316 372 H423 V315 Q423 302 437 302 H488" fill="none" stroke="#a7591b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="488.0,302.0 479.0,298.0 479.0,306.0" fill="#a7591b"/>
+<text x="34" y="422" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="16" text-anchor="start">包内调用者：0</text>
+<text x="442" y="368" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="start">仍生成按值转发入口</text>
+</svg>

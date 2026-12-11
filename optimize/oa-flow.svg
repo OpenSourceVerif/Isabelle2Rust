@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="435" viewBox="0 0 860 435" role="img" aria-labelledby="t d"><title id="t">包内数据怎样进入三个所有权阶段</title><desc id="d">中行由左至右传递 AST，上方索引被三个阶段共同读取，底部两条回边是 Copy 和 Borrow 各自的跨函数求解。</desc><defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#275879" d="M0 0 10 5 0 10z"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#15715d" d="M0 0 10 5 0 10z"/></marker><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#a7591b" d="M0 0 10 5 0 10z"/></marker></defs><rect width="860" height="435" rx="12" fill="white"/>
+<text x="22" y="36" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="25" text-anchor="start">包内数据怎样进入三个所有权阶段</text>
+<path d="M24 65 h35" fill="none" stroke="#275879" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="59.0,65.0 50.0,61.0 50.0,69.0" fill="#275879"/>
+<text x="69" y="71" fill="#275879" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="15" text-anchor="start">传递当前 AST</text>
+<path d="M240 65 h35" fill="none" stroke="#15715d" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<polygon points="275.0,65.0 266.0,61.0 266.0,69.0" fill="#15715d"/>
+<text x="285" y="71" fill="#15715d" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="15" text-anchor="start">查询包内索引</text>
+<path d="M469 65 h35" fill="none" stroke="#a7591b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="504.0,65.0 495.0,61.0 495.0,69.0" fill="#a7591b"/>
+<text x="514" y="71" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="15" text-anchor="start">更新后再试算</text>
+<rect x="22" y="101" width="147" height="61" rx="8" fill="#f2f5f7" stroke="none" stroke-width="1.4"/>
+<text x="36" y="127" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="19" text-anchor="start">包内声明</text>
+<text x="36" y="149" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="15" text-anchor="start">及原文类型证据</text>
+<path d="M169 132 H208" fill="none" stroke="#15715d" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="208.0,132.0 199.0,128.0 199.0,136.0" fill="#15715d"/>
+<rect x="211" y="101" width="625" height="61" rx="8" fill="#edf7f2" stroke="#9acbb8" stroke-width="1.4"/>
+<text x="230" y="128" fill="#15715d" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="20" text-anchor="start">共享索引  Index</text>
+<text x="230" y="151" fill="#15715d" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="15" text-anchor="start">package.rs  ·  模块、函数签名、类型、Copy / Clone 证据</text>
+<path d="M273 162 V219" fill="none" stroke="#15715d" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<polygon points="273.0,219.0 277.0,210.0 269.0,210.0" fill="#15715d"/>
+<path d="M491 162 V219" fill="none" stroke="#15715d" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<polygon points="491.0,219.0 495.0,210.0 487.0,210.0" fill="#15715d"/>
+<path d="M735 162 V219" fill="none" stroke="#15715d" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<polygon points="735.0,219.0 739.0,210.0 731.0,210.0" fill="#15715d"/>
+<rect x="22" y="225" width="134" height="74" rx="8" fill="#f2f5f7" stroke="none" stroke-width="1.4"/>
+<text x="35" y="254" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="17" text-anchor="start">函数体 AST</text>
+<text x="35" y="279" fill="#172e40" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="start">绑定已消解</text>
+<path d="M156 263 H192" fill="none" stroke="#275879" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="192.0,263.0 183.0,259.0 183.0,267.0" fill="#275879"/>
+<path d="M353 263 H397" fill="none" stroke="#275879" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="397.0,263.0 388.0,259.0 388.0,267.0" fill="#275879"/>
+<path d="M583 263 H633" fill="none" stroke="#275879" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="633.0,263.0 624.0,259.0 624.0,267.0" fill="#275879"/>
+<rect x="195" y="224" width="158" height="78" rx="8" fill="#edf4fa" stroke="#89aabe" stroke-width="1.4"/>
+<text x="274.0" y="254" fill="#275879" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="21" text-anchor="middle">Copy</text>
+<text x="274.0" y="280" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="400" font-size="15" text-anchor="middle">copy.rs</text>
+<rect x="400" y="224" width="184" height="78" rx="8" fill="#edf4fa" stroke="#89aabe" stroke-width="1.4"/>
+<text x="492.0" y="254" fill="#275879" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="21" text-anchor="middle">Mut → LastUse</text>
+<text x="492.0" y="280" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="400" font-size="15" text-anchor="middle">ownership.rs</text>
+<rect x="636" y="224" width="200" height="78" rx="8" fill="#edf4fa" stroke="#89aabe" stroke-width="1.4"/>
+<text x="736.0" y="254" fill="#275879" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="21" text-anchor="middle">Borrow</text>
+<text x="736.0" y="280" fill="#275879" font-family="Menlo,Consolas,monospace" font-weight="400" font-size="15" text-anchor="middle">borrow.rs</text>
+<path d="M328 302 v38 h-108 v-35" fill="none" stroke="#a7591b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="220.0,305.0 216.0,314.0 224.0,314.0" fill="#a7591b"/>
+<path d="M811 302 v38 h-150 v-35" fill="none" stroke="#a7591b" stroke-width="2.2" stroke-linejoin="round"/>
+<polygon points="661.0,305.0 657.0,314.0 665.0,314.0" fill="#a7591b"/>
+<text x="274" y="370" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="17" text-anchor="middle">被调函数的 Copy 约束</text>
+<text x="274" y="395" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="middle">代入调用方，直到不再增加</text>
+<text x="737" y="370" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="650" font-size="17" text-anchor="middle">被调函数的借用模式</text>
+<text x="737" y="395" fill="#a7591b" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-weight="400" font-size="16" text-anchor="middle">回到调用点试算，直到稳定</text>
+</svg>

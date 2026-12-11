@@ -37,6 +37,8 @@ OCAMLFIND              ?= ocamlfind
 ISABELLE_EXPORTED_LOCK := $(CURDIR)/scripts/isabelle-exported.Cargo.lock
 CARGO_LOCK_HELPER      := $(CURDIR)/scripts/ensure-cargo-lock.py
 OPTIMIZE_DIR           := $(CURDIR)/optimize
+OA_THEORIES            := $(CURDIR)/../RustLightAST/theories
+OA_MANIFEST            := $(OA_THEORIES)/frontend/generated/split/export1/Cargo.toml
 OPT_STACK_KB            ?= 65536
 EXPORT_ITEM_COUNTER    := $(CURDIR)/scripts/count-rust-export-items.pl
 RQ1_GENERATED_LOC      := $(CURDIR)/evaluation/scripts/rq1/count-generated-loc.py
@@ -181,11 +183,15 @@ gen:
 	  exit 1; \
 	fi
 
+.PHONY: oa-frontend
+oa-frontend $(OA_MANIFEST):
+	@$(RUN_WITH_LOCK) "$(ISABELLE_BUILD_LOCK)" "$(ISABELLE)" build -e -d . -d "$(OA_THEORIES)" RustLight_Frontend_Split
+	@test -f "$(OA_MANIFEST)"
+
 # opt: optimize every stage1 Rust export into stage2/<theory>/<export>/, then build it
-# (no Isabelle build)
 # Usage: make opt DIR=<dir> Name=<theory>   (single)
 #        make opt DIR=<dir>                 (all theories in dir/stage1/)
-opt:
+opt: $(OA_MANIFEST)
 	@_run_opt() { \
 	  local dir="$$1" name="$$2"; \
 	  local s1_root="$$dir/stage1/$$name"; \
@@ -270,7 +276,7 @@ opt:
 # stage2/<theory>/<export>/ + cargo build
 # Usage: make test DIR=<dir> Name=<theory>   (single)
 #        make test DIR=<dir>                 (all *_Test.thy under dir)
-test:
+test: $(OA_MANIFEST)
 	@_run_opt() { \
 	  local dir="$$1" name="$$2"; \
 	  local s1_root="$$dir/stage1/$$name"; \

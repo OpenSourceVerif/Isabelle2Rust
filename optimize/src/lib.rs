@@ -8,6 +8,7 @@ mod copy_analysis;
 mod last_use_analysis;
 mod match_cleanup;
 mod mut_analysis;
+pub mod stage2;
 // Preserve existing crate-local parser paths while using the shared crate.
 pub(crate) use rustlightast::rustlight_parser;
 mod utils;

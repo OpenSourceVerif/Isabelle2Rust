@@ -2,6 +2,18 @@
 
 Major updates and significant bug fixes are recorded here, newest first.
 
+## 2026-12-04 — Stage 2 precision on recursive data and the checked-word runtime
+
+- Recover generic constructor arguments for last-use analysis. Keep owned accumulators on the move path, carry shared access through tuple columns and boxed matches, and expose borrowed entries at the original visibility.
+- Recover unconditional copy-by-dereference evidence from raw runtime modules without modifying their contents. Preserve user-defined clone behavior and the original callable entry points.
+- Validate the typed enum qualifiers supported by the companion RustLight frontend on the x64 and sBPF exports. [Acceptance and performance](optimize/ACCEPTANCE.md)
+
+## 2026-12-03 — Stage 2 on the exported RustLight AST
+
+- Run the default cargo-opt pipeline on the split Isabelle Parser, RL_Syntax and Printer. Resolve module and binding identities across the package. Keep source fragments outside the parser's coverage at their original positions.
+- Run mutation recovery and a single last-use pass before borrow inference. Preserve callable signatures for opaque callers and function values. Include decisions and input coverage in the JSON analysis report.
+- Add executable differential tests with feedback from last-use decisions and self-host checks for the optimized frontend. [Execution and dependencies](optimize/README.md) · [Acceptance and paper review](optimize/ACCEPTANCE.md)
+
 ## 2026-12-02 — Short names for explicit result annotations
 
 - Route all three Stage 1 result annotations through module import resolution.

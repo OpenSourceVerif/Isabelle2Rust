@@ -4,22 +4,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use isabelle2rust_optimize::{
-    cleanup_bindings, cleanup_booleans, cleanup_bounds, cleanup_complex_types,
-    optimize_borrow_modules_with_paths_and_options, optimize_closure,
-    optimize_copy_modules_with_paths, optimize_last_use, optimize_match_with_context, optimize_mut,
-    parse_rust_source, parse_rust_type_facts, BorrowOptions, CopyOptions, MatchTypeContext,
-};
-use rustlightast::rustlight_parser::TYPE_FACT_ONLY_DOC;
-use rustlightast::{RustCodeGenerator, RustModule};
-
+use isabelle2rust_optimize::stage2;
 const OPT_DIR_NAME: &str = "opt";
 
 fn main() -> ExitCode {
     match run() {
+        Ok(summary) if summary.analysis_only => ExitCode::SUCCESS,
         Ok(summary) => {
             println!(
-                "opt finished: optimized {} file(s) into {}",
+                "opt finished: wrote {} source file(s) into {}",
                 summary.optimized,
                 summary.output_root.display()
             );
@@ -38,95 +31,18 @@ struct Config {
     target: PathBuf,
     output_root: Option<PathBuf>,
     keep_unused_copy: bool,
+    analysis_report: Option<PathBuf>,
     pipeline: PipelineOptions,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct PipelineOptions {
-    disable_copy: bool,
-    disable_borrow: bool,
-    disable_prefer_owned: bool,
-    disable_mut: bool,
-    disable_last_use: bool,
-    disable_closure: bool,
-    disable_binding_cleanup: bool,
-    disable_match_cleanup: bool,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Stage2Pass {
-    Copy,
-    Borrow,
-    Mut,
-    LastUse,
-    Closure,
-}
-
-impl PipelineOptions {
-    fn enables_copy(self) -> bool {
-        !self.disable_copy
-    }
-
-    fn enables_borrow(self) -> bool {
-        !self.disable_borrow
-    }
-
-    fn enables_mut(self) -> bool {
-        !self.disable_mut
-    }
-
-    fn enables_last_use(self) -> bool {
-        !self.disable_last_use
-    }
-
-    fn enables_binding_cleanup(self) -> bool {
-        !self.disable_binding_cleanup
-    }
-
-    fn enables_closure(self) -> bool {
-        !self.disable_closure
-    }
-
-    fn enables_match_cleanup(self) -> bool {
-        !self.disable_match_cleanup
-    }
-
-    #[cfg(test)]
-    fn enabled_stage2_passes(self) -> Vec<Stage2Pass> {
-        let mut passes = Vec::with_capacity(5);
-        if self.enables_copy() {
-            passes.push(Stage2Pass::Copy);
-        }
-        if self.enables_borrow() {
-            passes.push(Stage2Pass::Borrow);
-        }
-        if self.enables_mut() {
-            passes.push(Stage2Pass::Mut);
-        }
-        if self.enables_last_use() {
-            passes.push(Stage2Pass::LastUse);
-        }
-        if self.enables_closure() {
-            passes.push(Stage2Pass::Closure);
-        }
-        passes
-    }
-}
+type PipelineOptions = stage2::Options;
 
 struct Summary {
+    analysis_only: bool,
     output_root: PathBuf,
     opt_manifest: PathBuf,
+    analysis_report: Option<PathBuf>,
     optimized: usize,
-}
-
-struct SourceUnit {
-    relative_path: PathBuf,
-    output_path: PathBuf,
-    module_path: Vec<String>,
-    source: String,
-    parsed: Option<RustModule>,
-    analysis_facts: Option<RustModule>,
 }
 
 fn run() -> Result<Summary, String> {
@@ -153,8 +69,10 @@ fn run() -> Result<Summary, String> {
 
     let opt_manifest = output_root.join("Cargo.toml");
     let mut summary = Summary {
+        analysis_only: config.pipeline.analysis_only,
         output_root,
         opt_manifest,
+        analysis_report: config.analysis_report,
         optimized: 0,
     };
     write_optimized_sources(
@@ -163,7 +81,9 @@ fn run() -> Result<Summary, String> {
         config.pipeline,
         &mut summary,
     )?;
-    write_opt_manifest(&package_root, &summary)?;
+    if !summary.analysis_only {
+        write_opt_manifest(&package_root, &summary)?;
+    }
 
     if summary.optimized == 0 {
         return Err(format!(
@@ -183,6 +103,7 @@ fn parse_args() -> Result<Config, String> {
     let mut target = None;
     let mut output_root = None;
     let mut keep_unused_copy = false;
+    let mut analysis_report = None;
     let mut pipeline = PipelineOptions::default();
     let mut args = env::args_os().skip(1).filter(|arg| arg != "opt").peekable();
 
@@ -194,6 +115,12 @@ fn parse_args() -> Result<Config, String> {
             output_root = Some(PathBuf::from(value));
         } else if let Some(value) = arg.to_str().and_then(|arg| arg.strip_prefix("--out-dir=")) {
             output_root = Some(PathBuf::from(value));
+        } else if arg == "--analysis-only" {
+            pipeline.analysis_only = true;
+        } else if arg == "--analysis-report" {
+            analysis_report = Some(PathBuf::from(
+                args.next().ok_or("--analysis-report requires a path")?,
+            ));
         } else if arg == "--keep-unused-copy" {
             keep_unused_copy = true;
         } else if arg == "--disable-copy" {
@@ -231,6 +158,7 @@ fn parse_args() -> Result<Config, String> {
         target: target.unwrap_or(env::current_dir().map_err(|err| err.to_string())?),
         output_root,
         keep_unused_copy,
+        analysis_report,
         pipeline,
     })
 }
@@ -239,6 +167,8 @@ fn help_text() -> String {
     "usage: cargo opt [package-path] [--out-dir path] [--keep-unused-copy] [--disable-copy] [--disable-borrow] [--disable-prefer-owned] [--disable-mut] [--disable-last-use] [--disable-closure] [diagnostic options]\n\
      writes optimized Rust files to <package-path>/opt/src by default\n\
      and generates <package-path>/opt/Cargo.toml for cargo run-opt\n\
+     --analysis-only analyzes the input without writing a crate\n\
+     --analysis-report PATH writes the package analysis as JSON\n\
      --keep-unused-copy keeps generated _copy functions even when no call site uses them\n\
      --disable-copy skips Copyability recovery\n\
      --disable-borrow skips Borrow analysis and rewriting\n\
@@ -286,128 +216,59 @@ fn write_optimized_sources(
 ) -> Result<(), String> {
     let mut sources = rust_sources_under(source_root)?;
     sources.sort();
-    let mut units = Vec::with_capacity(sources.len());
-
-    for source_path in sources {
-        let relative_path = relative_to(&source_path, source_root);
-        let output_path = summary.output_root.join("src").join(&relative_path);
-        let source = fs::read_to_string(&source_path)
-            .map_err(|err| format!("failed to read {}: {err}", source_path.display()))?;
-        ensure_stable_source(&source_path, &source)?;
-        let module_name = module_name_from_path(&source_path);
-        let module_path = module_path_from_relative(&relative_path);
-
-        let source_facts = || {
-            let mut facts = parse_rust_type_facts(&source, module_name.clone()).ok()?;
-            facts.docs.push(TYPE_FACT_ONLY_DOC.to_owned());
-            Some(facts)
-        };
-        let raw_module = source.lines().next() == Some("// @isabelle2rust:raw_code_module");
-        // RustLightAST's current generic representation stores bounds on
-        // parameters, so round-tripping a compound predicate would erase it.
-        let compound_where = source
-            .lines()
-            .any(|line| line.trim() == "// @isabelle2rust:compound_where");
-        let (parsed, analysis_facts) = if raw_module || compound_where {
-            (None, source_facts())
-        } else {
-            match parse_rust_source(&source, module_name.clone()) {
-                Ok(module) => (Some(module), None),
-                Err(err) => {
-                    eprintln!(
-                        "warning: passing {} through unoptimized ({err})",
-                        source_path.display()
-                    );
-                    (None, source_facts())
-                }
-            }
-        };
-
-        units.push(SourceUnit {
-            relative_path,
-            output_path,
-            module_path,
+    let mut inputs = Vec::new();
+    for path in &sources {
+        let rel = relative_to(path, source_root);
+        let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        ensure_stable_source(path, &source)?;
+        inputs.push(stage2::Source {
+            module: module_path_from_relative(&rel).join("::"),
             source,
-            parsed,
-            analysis_facts,
         });
     }
-
-    let mut match_context = MatchTypeContext::default();
-    for unit in &units {
-        if let Some(module) = &unit.parsed {
-            match_context.insert_module(unit.module_path.clone(), module);
+    let mut package = stage2::optimize(
+        inputs,
+        stage2::Options {
+            keep_unused_copy,
+            ..pipeline
+        },
+    )?;
+    if let Some(rows) = package.report["files"].as_array_mut() {
+        for (row, path) in rows.iter_mut().zip(&sources) {
+            row["path"] = format!("src/{}", relative_to(path, source_root).display()).into();
         }
     }
-
-    for unit in &mut units {
-        if let Some(module) = unit.parsed.as_mut() {
-            if pipeline.enables_match_cleanup() {
-                optimize_match_with_context(module, &match_context, &unit.module_path);
-            }
+    if pipeline.analysis_only {
+        summary.optimized = sources.len();
+        if summary.analysis_report.is_none() {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&package.report).map_err(|e| e.to_string())?
+            );
         }
     }
-
-    let inferred_copy_types = if pipeline.enables_copy() {
-        let mut modules: Vec<(Vec<String>, &mut RustModule)> = units
-            .iter_mut()
-            .filter_map(|unit| {
-                unit.parsed
-                    .as_mut()
-                    .or(unit.analysis_facts.as_mut())
-                    .map(|module| (unit.module_path.clone(), module))
-            })
-            .collect();
-        optimize_copy_modules_with_paths(&mut modules, CopyOptions { keep_unused_copy })
-            .inferred_copy_types
-    } else {
-        // Disable only facts inferred and materialized by the Copy pass.
-        // Borrow still discovers source derives and explicit Copy impls.
-        Default::default()
-    };
-
-    if pipeline.enables_borrow() {
-        let mut modules: Vec<(Vec<String>, &mut RustModule)> = units
-            .iter_mut()
-            .filter_map(|unit| {
-                unit.parsed
-                    .as_mut()
-                    .or(unit.analysis_facts.as_mut())
-                    .map(|module| (unit.module_path.clone(), module))
-            })
-            .collect();
-        optimize_borrow_modules_with_paths_and_options(
-            &mut modules,
-            &inferred_copy_types,
-            BorrowOptions {
-                disable_prefer_owned: pipeline.disable_prefer_owned,
-            },
+    for (path, file) in sources.iter().zip(package.files) {
+        let rel = relative_to(path, source_root);
+        write_file(
+            &summary.output_root.join("src").join(&rel),
+            file.source.as_bytes(),
+        )?;
+        println!(
+            "src/{}: {} parsed, {} original fragments",
+            rel.display(),
+            file.parsed,
+            file.raw
         );
-    }
-
-    let mut post_match_context = MatchTypeContext::default();
-    for unit in &units {
-        if let Some(module) = &unit.parsed {
-            post_match_context.insert_module(unit.module_path.clone(), module);
-        }
-    }
-
-    for unit in units {
-        let printed = match unit.parsed {
-            Some(mut module) => finish_source_module(
-                &mut module,
-                &unit.module_path,
-                &post_match_context,
-                pipeline,
-            ),
-            None => unit.source,
-        };
-
-        write_file(&unit.output_path, printed.as_bytes())?;
-        println!("optimized src/{}", unit.relative_path.display());
         summary.optimized += 1;
     }
-
+    if let Some(path) = &summary.analysis_report {
+        write_file(
+            path,
+            serde_json::to_string_pretty(&package.report)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )?;
+    }
     Ok(())
 }
 
@@ -437,43 +298,6 @@ fn rust_sources_under(root: &Path) -> Result<Vec<PathBuf>, String> {
     }
 
     Ok(sources)
-}
-
-fn finish_source_module(
-    module: &mut RustModule,
-    module_path: &[String],
-    match_context: &MatchTypeContext,
-    pipeline: PipelineOptions,
-) -> String {
-    // Current opt pipeline: Rust source -> RustLightAST -> optimization passes
-    // -> rustlight_print::RustCodeGenerator.
-    //
-    // The RustLightAST parser does not yet cover every Rust construct the
-    // Isabelle code generator can emit (e.g. `trait` items pulled in as dead
-    // code by the `nat`/`int` setup). Parse failures are handled before this
-    // function, so every module here can share package-level match type context.
-    if pipeline.enables_mut() {
-        optimize_mut(module);
-    }
-    if pipeline.enables_last_use() {
-        optimize_last_use(module);
-    }
-    if pipeline.enables_binding_cleanup() {
-        cleanup_bindings(module);
-    }
-    if pipeline.enables_closure() {
-        optimize_closure(module);
-    }
-    if pipeline.enables_match_cleanup() {
-        // Post-clean any discard/fallback artifacts introduced by later passes.
-        optimize_match_with_context(module, match_context, module_path);
-    }
-    cleanup_booleans(module);
-    cleanup_bounds(module);
-    cleanup_complex_types(module);
-
-    let mut generator = RustCodeGenerator::new();
-    generator.generate_module_code(module)
 }
 
 fn write_opt_manifest(package_root: &Path, summary: &Summary) -> Result<(), String> {
@@ -529,14 +353,6 @@ fn is_generated_rust_file(path: &Path) -> bool {
             .file_stem()
             .and_then(OsStr::to_str)
             .is_some_and(|stem| stem.ends_with("-opt"))
-}
-
-fn module_name_from_path(source_path: &Path) -> String {
-    let stem = source_path
-        .file_stem()
-        .and_then(OsStr::to_str)
-        .unwrap_or("module");
-    sanitize_module_name(stem)
 }
 
 fn module_path_from_relative(relative_path: &Path) -> Vec<String> {
@@ -601,39 +417,7 @@ fn absolute_path_from(path: &Path, cwd: &Path) -> PathBuf {
 mod tests {
     use std::path::Path;
 
-    use super::{ensure_stable_source, PipelineOptions, Stage2Pass};
-
-    #[test]
-    fn full_pipeline_enables_all_available_stage2_passes() {
-        assert_eq!(
-            PipelineOptions::default().enabled_stage2_passes(),
-            vec![
-                Stage2Pass::Copy,
-                Stage2Pass::Borrow,
-                Stage2Pass::Mut,
-                Stage2Pass::LastUse,
-                Stage2Pass::Closure,
-            ]
-        );
-    }
-
-    #[test]
-    fn pass_level_switches_are_independent() {
-        let options = PipelineOptions {
-            disable_copy: true,
-            disable_borrow: true,
-            disable_mut: true,
-            disable_last_use: true,
-            disable_closure: true,
-            ..PipelineOptions::default()
-        };
-        assert!(options.enabled_stage2_passes().is_empty());
-        assert!(!options.enables_copy());
-        assert!(!options.enables_borrow());
-        assert!(!options.enables_mut());
-        assert!(!options.enables_last_use());
-        assert!(!options.enables_closure());
-    }
+    use super::ensure_stable_source;
 
     #[test]
     fn accepts_stable_source_without_feature_gates() {
