@@ -80,7 +80,8 @@ datatype binding =
     Inst models a type-class instance as a Rust `impl Trait for Type { .. }`.
     Classinst nodes describe dictionary dependencies; executable methods arrive
     as specialized `<class>_<Type>_inst.<method>` projection functions, from which
-    this backend reconstructs the Rust implementation. Inst carries (class,
+    this backend reconstructs the Rust implementation. A marker instance has
+    no methods and is emitted directly from its Classinst. Inst carries (class,
     tyco), the instance type variables vs (for the impl generics/bounds), and
     one entry per trait method (classparam name + the implementing constant's
     symbol, whose body is inlined at print time). **)
@@ -4643,29 +4644,7 @@ fun print_type_param_bound (vname, sort) =
                   print_dicttyp (class, ITyVar v),
                   print_super_traits classrels])
                 (map print_trait_method classparams)
-            (** A class with no parameters is an empty marker trait (only a bundle
-                of superclasses). Isabelle knows which types inhabit it but emits
-                no instance methods, so the per-type `impl` is never reconstructed
-                and `T: Marker` bounds go unsatisfied (E0277; some nightly rustc
-                even ICEs on the unsatisfied supertrait of another impl). Emit one
-                blanket impl `impl<T: supers> Marker for T {}` instead: it holds
-                for exactly the types meeting the superclass bounds, and cannot
-                clash with any explicit impl (empty traits are never reconstructed
-                as one). **)
-            val blanket_impl_p =
-              if null classparams
-              then SOME (Pretty.block [
-                     str "impl<T",
-                     print_super_traits classrels,
-                     str "> ",
-                     str (class_name class),
-                     str " for T {}"])
-              else NONE
-            val body_p =
-              case blanket_impl_p
-                of SOME bi => Pretty.chunks2 [trait_decl_p, bi]
-                 | NONE => trait_decl_p
-          in pair [] body_p
+          in pair [] trait_decl_p
           end
      | print_stmt _ (Inst inst) = pair [] (print_inst_impl inst)
        (* Emit every bundled closure impl into this single statement slot
@@ -4835,8 +4814,7 @@ fun rust_program_of_program ctxt module_name reserved identifiers
        references, imported names and trait bounds on the same deresolver entry;
        renaming only a datatype header would leave its uses shadowed. Read only
        declaration types, not equation bodies or their potentially shared DAGs.
-       Reconstructed impls also bind type variables, and marker-class blanket
-       impls introduce their own fixed T parameter. *)
+       Reconstructed impls also bind type variables. *)
     fun reserve_type_vars vs =
       fold (Name.declare o String.map Char.toUpper) vs;
     fun reserve_stmt_type_vars (_, (stmt, _)) =
@@ -4846,7 +4824,6 @@ fun rust_program_of_program ctxt module_name reserved identifiers
       | Code_Thingol.Datatype (vs, _) => reserve_type_vars vs
       | Code_Thingol.Class (v, (_, params)) =>
           reserve_type_vars (v :: maps (itype_variables o snd) params)
-          #> (if null params then Name.declare "T" else I)
       | Code_Thingol.Classinst {vs, ...} => reserve_type_vars (map fst vs)
       | _ => I);
     (* Runtime type names and prelude traits occupy the same Rust namespace as
@@ -5026,8 +5003,8 @@ fun rust_program_of_program ctxt module_name reserved identifiers
       | modify_stmts (stmts as ((_, (_, Code_Thingol.Classinst _)) :: _)) =
           (* A dictionary node may lead a recursive group containing executable
              methods: equality on a datatype nested through list depends on its
-             own equality dictionary. The dictionary descriptor has no separate
-             Rust body, but its Fun siblings still need the same reconstruction
+             own equality dictionary. A Classinst can itself host a marker or
+             mapped impl. Its Fun siblings still need the same reconstruction
              and ordinary-function emission as a Fun-led group. *)
           let val normal = keep_normal stmts
           in combine_stmts (modify_funs normal) (emit_insts stmts) end
@@ -5249,6 +5226,18 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
       if length vs <> length inherited then vs
       else map2 (fn (v, sort) => fn (_, inherited_sort) =>
         (v, union (op =) inherited_sort sort)) vs inherited;
+    (* A class without methods can still have axioms, e.g. zero_neq_one.
+       Emit an impl only for a reachable dictionary, in its own output slot
+       and with its own parameter sorts. Superclass bounds alone do not
+       establish membership. *)
+    val marker_instances =
+      map_filter (fn ((sym as Class_Instance _,
+            Code_Thingol.Classinst {class, tyco, vs, inst_params = [], ...}), _) =>
+            if is_none (class_syntax class) andalso
+               Code_Symbol.Graph.defined program (Type_Class class)
+            then SOME (sym, ((class, tyco), (vs, [])))
+            else NONE
+        | _ => NONE) stmt_list;
     val inst_table_all =
       map (fn instance_key =>
         let
@@ -5266,7 +5255,7 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
             (map (fn (_, (_, _, member_vs, _, _)) => member_vs) (tl members)) vs0
           val methods = map (fn (_, (_, _, _, cp, msym)) => (cp, msym)) members
         in (repr_sym, ((cls, tyc), (vs, methods))) end)
-        (distinct (op =) (map fst inst_methods));
+        (distinct (op =) (map fst inst_methods)) @ marker_instances;
     (* Group instances sharing a target receiver so Rust gets one impl slot.
        This is only provisional: print_stmt validates the complete implementations
        in one fully qualified Rust naming context before emitting that slot.
@@ -5391,11 +5380,7 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
                 val add =
                   (case AList.lookup (op =) instances (instance_key cls tyco) of
                     SOME (repr, requirements) => add_requirements caller instances seen repr requirements tys
-                  | NONE =>
-                      if null (class_classparams cls) andalso is_none (class_syntax cls)
-                      then fold (fn super =>
-                        add_type_bound caller instances seen super ty) (direct_superclasses cls)
-                      else add_residual ty cls);
+                  | NONE => add_residual ty cls);
               in add bounds end
           end
     and add_requirements caller instances seen callee (vs, predicates) tys =
@@ -5542,11 +5527,9 @@ fun serialize_rust rust_module rust_version rust_edition rust_dependencies rust_
         from the export root, so some superclass instances are absent — e.g.
         `impl Zero for Int` is missing because Int's zero is the constructor
         `Int::ZeroInta`, so no `zero` method is generated, yet `SemiringBits` &c.
-        transitively require `Int: Zero`. Empty marker superclasses are already
-        covered by the blanket impl emitted with each trait; the NON-EMPTY ones
-        need a stub `impl S for T { fn m(..) { panic!() } }` (the method is
-        unreachable, so the panic is dead). Compute those missing (class, tyco)
-        pairs here and emit them next to T's datatype declaration. **)
+        transitively require `Int: Zero`. Thingol supplies superclass dictionaries
+        for marker traits too, so marker_instances already handles those.
+        Only classes with methods need this fallback. **)
     val closure_inst_data =
       let
         fun class_nonempty c =

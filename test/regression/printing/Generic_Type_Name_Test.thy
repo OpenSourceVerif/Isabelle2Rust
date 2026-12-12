@@ -7,7 +7,7 @@ text \<open>
   parameter names. The abstract seven-parameter g reproduces BNF_CC's
   struct G<A,B,C,D,E,F,G> derive failure. The recursive a also checks type
   references and constructor patterns, while class b checks generic bounds.
-  Class t additionally collides with the fixed T in blanket marker impls.
+  Class t exercises a marker trait with a superclass and no exported instance.
   All exported declarations and uses must share the same fresh nominal names.
 \<close>
 
