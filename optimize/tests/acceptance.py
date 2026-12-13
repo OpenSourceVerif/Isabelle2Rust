@@ -121,6 +121,8 @@ def check_local_exports(binary, root):
                 print(f"BASELINE FAIL {manifest.relative_to(repo)}: {str(failure).splitlines()[0]}", flush=True)
                 continue
             raise
+        optimized(binary, source, work / "roundtrip", ["--roundtrip"])
+        check(work / "roundtrip", work / "target")
         report = optimized(binary, source, work / "output")
         check(work / "output", work / "target")
         print(f"PASS {manifest.relative_to(repo)}: {len(report['files'])} files", flush=True)
@@ -223,6 +225,11 @@ def main():
         src=root/"fixtures"/case.parent.name/"input"
         shutil.copytree(case.parent,src,dirs_exist_ok=True,ignore=shutil.ignore_patterns("target","opt"))
         check(src,root/"fixture-target")
+        plain=src.parent/"roundtrip"
+        coverage=optimized(binary,src,plain,["--roundtrip"])
+        if any(row["original_fragments"] for row in coverage["files"]):
+            raise RuntimeError(f"roundtrip skipped part of {src}")
+        check(plain,root/"fixture-target")
         dest=src.parent/"output"
         report=optimized(binary,src,dest)
         check(dest,root/"fixture-target")
@@ -239,6 +246,8 @@ def main():
     cases=[(i%len(FORMS),rng.randrange(len(FORMS))) for i in range(args.cases)]
     # Keep one parent for each observed set of LastUse decisions. Append a new
     # construct to those parents and rerun the cross-product of feature switches.
+    checked_differential(binary,root/"roundtrip",cases,["--roundtrip"])
+    print(f"roundtrip: {len(cases)} generated functions, {len(cases)*5} outputs",flush=True)
     discovery=checked_differential(binary,root/"discovery",cases,[])
     parents={}
     for row in discovery["last_use"]:

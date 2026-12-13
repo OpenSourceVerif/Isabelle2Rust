@@ -1,5 +1,4 @@
-use super::{resolve::*, tree::*};
-
+use crate::{analysis::*, transform::*};
 pub fn last_use(
     f: &mut FnDecl,
     c: &Context,
@@ -36,7 +35,38 @@ struct Liveness<'a, 'b> {
     removed: usize,
     reads: Vec<serde_json::Value>,
 }
+enum Decision {
+    Move,
+    Copy,
+    Keep(&'static str),
+}
+impl Decision {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Move => "move",
+            Self::Copy => "copy",
+            Self::Keep(reason) => reason,
+        }
+    }
+}
 impl Liveness<'_, '_> {
+    fn decide(&self, id: u64, allow: bool, later: bool, protected: bool) -> Decision {
+        use Decision::*;
+        match self.facts.types.get(&id) {
+            None => Keep("unknown type"),
+            Some(Ty::TyRef(..)) => Keep("borrowed binding"),
+            Some(t) if !self.c.transparent_clone(t, &self.clone_params) => {
+                Keep("observable or unknown Clone implementation")
+            }
+            Some(t) if self.copy && self.c.is_copy(t, &self.copy_params) => Copy,
+            Some(_) if !self.move_last => Keep("last-use disabled"),
+            Some(_) if !allow => Keep("control-flow boundary"),
+            Some(_) if later => Keep("read on a continuation"),
+            Some(_) if protected => Keep("possible live borrow or reusable capture"),
+            Some(_) => Move,
+        }
+    }
+
     fn block(&mut self, b: &mut Blk, live: &mut Live, allow: bool) {
         let Blk::Body(ss, tail) = b;
         if let Opt::Some(x) = tail.as_mut() {
@@ -107,21 +137,9 @@ impl Liveness<'_, '_> {
                     .get(&id)
                     .is_some_and(|aliases| !aliases.is_disjoint(live));
             let later = live.contains(&id);
-            let reason = match self.facts.types.get(&id) {
-                None => "unknown type",
-                Some(Ty::TyRef(..)) => "borrowed binding",
-                Some(t) if !self.c.transparent_clone(t, &self.clone_params) => {
-                    "observable or unknown Clone implementation"
-                }
-                Some(t) if self.copy && self.c.is_copy(t, &self.copy_params) => "copy",
-                Some(_) if !self.move_last => "last-use disabled",
-                Some(_) if !allow => "control-flow boundary",
-                Some(_) if later => "read on a continuation",
-                Some(_) if protected => "possible live borrow or reusable capture",
-                Some(_) => "move",
-            };
-            self.reads.push(serde_json::json!({"binding":id,"live_after":later,"protected":protected,"decision":reason}));
-            if matches!(reason, "move" | "copy") {
+            let decision = self.decide(id, allow, later, protected);
+            self.reads.push(serde_json::json!({"binding":id,"live_after":later,"protected":protected,"decision":decision.label()}));
+            if matches!(decision, Decision::Move | Decision::Copy) {
                 *e = clone_of(e).unwrap().clone();
                 self.removed += 1;
             }
@@ -158,20 +176,28 @@ impl Liveness<'_, '_> {
             }
             EIfLet(p, x, yes, no) => {
                 let mut failure = live.clone();
-                if let Opt::Some(other) = no.as_mut() { self.expr(other, &mut failure, allow); }
+                if let Opt::Some(other) = no.as_mut() {
+                    self.expr(other, &mut failure, allow);
+                }
                 self.block(yes, live, allow);
-                for id in ids(p) { live.remove(&id); }
+                for id in ids(p) {
+                    live.remove(&id);
+                }
                 live.extend(failure);
                 self.expr(x, live, allow);
             }
             EIfLetChain(clauses, yes, no) => {
                 let mut failure = live.clone();
-                if let Opt::Some(other) = no.as_mut() { self.expr(other, &mut failure, allow); }
+                if let Opt::Some(other) = no.as_mut() {
+                    self.expr(other, &mut failure, allow);
+                }
                 self.block(yes, live, allow);
                 let mut entries = take(clauses);
                 for (p, x) in entries.iter_mut().rev() {
                     if let Opt::Some(p) = p {
-                        for id in ids(p) { live.remove(&id); }
+                        for id in ids(p) {
+                            live.remove(&id);
+                        }
                     }
                     // Every clause can short circuit to the same else block.
                     live.extend(&failure);
@@ -210,7 +236,7 @@ impl Liveness<'_, '_> {
             }
             ELoop(b) => {
                 let all = uses(&tree(EBlock(b.clone())));
-                self.block(b, live, false);
+                self.block(b, &mut live.clone(), false);
                 live.extend(all);
             }
             EClosure(_, args, _, body) => {
@@ -234,9 +260,7 @@ impl Liveness<'_, '_> {
                 **fs = list(fs_vec);
             }
             EIdentity(_, _, x) => self.expr(x, live, allow),
-            EField(x, _) | EUnOp(_, x) | ECast(x, _) | EBorrow(_, x) => {
-                self.expr(x, live, allow)
-            }
+            EField(x, _) | EUnOp(_, x) | ECast(x, _) | EBorrow(_, x) => self.expr(x, live, allow),
             EBoxNew(_, x) | ERcNew(_, x) => self.expr(x, live, allow),
             EIndex(a, b)
             | EBinOp(Bop::OpEq | Bop::OpNe | Bop::OpLt | Bop::OpLe | Bop::OpGt | Bop::OpGe, a, b) =>
@@ -244,6 +268,13 @@ impl Liveness<'_, '_> {
                 // Indexing and comparisons borrow the left place while evaluating the right.
                 live.extend(uses(a));
                 self.expr(b, live, allow);
+                self.expr(a, live, allow);
+            }
+            EBinOp(Bop::OpAnd | Bop::OpOr, a, b) => {
+                // The skipped branch preserves every live value, even if the RHS assigns it.
+                let mut taken = live.clone();
+                self.expr(b, &mut taken, allow);
+                live.extend(taken);
                 self.expr(a, live, allow);
             }
             EBinOp(_, a, b) => {
@@ -256,186 +287,6 @@ impl Liveness<'_, '_> {
                 self.args(xs, live, allow);
                 self.expr(f, live, allow);
             }
-        }
-    }
-}
-struct Rename<'a>(&'a BTreeMap<u64, (u64, u64)>);
-impl Visit for Rename<'_> {
-    fn expr(&mut self, e: &mut Expr) {
-        if let Some((s, id)) = local(e).and_then(|i| self.0.get(&i)) {
-            *node(e) = Ekind::EVar(Ident::Local(*s, *id));
-        }
-        expressions(self, e);
-    }
-    fn function(&mut self, _: &mut FnDecl) {}
-}
-pub fn mutation(f: &mut FnDecl, c: &Context) -> usize {
-    let facts = BodyFacts::new(f, c);
-    let FnDecl::FnDecl(_, _, _, b) = f;
-    let mut pass = Mutation {
-        facts: &facts,
-        c,
-        changed: 0,
-    };
-    pass.block(b);
-    pass.changed
-}
-struct Mutation<'a, 'b> {
-    facts: &'a BodyFacts,
-    c: &'a Context<'b>,
-    changed: usize,
-}
-impl Visit for Mutation<'_, '_> {
-    fn function(&mut self, _: &mut FnDecl) {}
-    fn block(&mut self, b: &mut Blk) {
-        statements(self, b);
-        let Blk::Body(ss, tail) = b;
-        let mut stmts = take(ss);
-        let mut last = BTreeMap::new();
-        for (i, s) in stmts.iter().enumerate() {
-            let e = match s {
-                Stmt::SLet(_, _, x) | Stmt::SReturn(x) => {
-                    if let Opt::Some(e) = x.as_ref() {
-                        Some(e)
-                    } else {
-                        None
-                    }
-                }
-                Stmt::SExpr(x, _) => Some(x.as_ref()),
-                _ => None,
-            };
-            if let Some(e) = e {
-                for id in uses(e) {
-                    last.insert(id, i);
-                }
-            }
-        }
-        if let Opt::Some(e) = tail.as_ref() {
-            for id in uses(e) {
-                last.insert(id, stmts.len());
-            }
-        }
-        let mut names = BTreeMap::<String, (usize, u64, u64)>::new();
-        let mut renames = BTreeMap::new();
-        let mut heads = BTreeSet::new();
-        let mut rewrites = BTreeMap::new();
-        // A conflicting spelling in a nested scope could capture a renamed read on printing.
-        let mut counts = BTreeMap::<u64, BTreeSet<u64>>::new();
-        let whole = tree(Ekind::EBlock(Box::new(Blk::Body(
-            Box::new(list(stmts.clone())),
-            tail.clone(),
-        ))));
-        inspect(&whole, |e| {
-            if let Ekind::EVar(Ident::Local(s, i)) = kind(e) {
-                counts.entry(*s).or_default().insert(*i);
-            }
-        });
-        struct BoundNames<'a>(&'a mut BTreeMap<u64, BTreeSet<u64>>);
-        impl BoundNames<'_> {
-            fn note(&mut self, p: &mut Pat) {
-                pat_each(p, &mut |p| {
-                    if let Some((n, id)) = binding(p) {
-                        self.0.entry(n).or_default().insert(id);
-                    }
-                });
-            }
-        }
-        impl Visit for BoundNames<'_> {
-            fn condition_pattern(&mut self, p: &mut Pat) { self.note(p); }
-            fn block(&mut self, b: &mut Blk) {
-                let Blk::Body(ss, _) = b;
-                each(ss, |s| {
-                    if let Stmt::SLet(p, ..) = s {
-                        self.note(p);
-                    }
-                });
-                statements(self, b);
-            }
-            fn arm(&mut self, a: &mut Arm) {
-                let Arm::Arm(p, g, b) = a;
-                self.note(p);
-                if let Opt::Some(g) = g.as_mut() {
-                    self.expr(g);
-                }
-                self.expr(b);
-            }
-            fn expr(&mut self, e: &mut Expr) {
-                if let Ekind::EClosure(_, args, _, _) = node(e) {
-                    each(args, |(p, _)| self.note(p));
-                }
-                expressions(self, e);
-            }
-        }
-        BoundNames(&mut counts).expr(&mut whole.clone());
-        for (i, s) in stmts.iter().enumerate() {
-            let Stmt::SLet(p, _, x) = s else { continue };
-            let Some((sym, id)) = binding(p) else {
-                continue;
-            };
-            let name = self.c.symbols.name(sym);
-            let mut chars = name.chars();
-            let Some(end) = chars.next_back() else {
-                continue;
-            };
-            let pred = match end {
-                'a' => chars.as_str().to_owned(),
-                'b'..='z' => format!("{}{}", chars.as_str(), (end as u8 - 1) as char),
-                _ => String::new(),
-            };
-            let Opt::Some(init) = x.as_ref() else {
-                continue;
-            };
-            if let Some(&(head, hs, prior)) = names.get(&pred) {
-                let prev = renames.get(&prior).copied().unwrap_or((hs, prior));
-                let same = self
-                    .facts
-                    .types
-                    .get(&id)
-                    .zip(self.facts.types.get(&prior))
-                    .is_some_and(|(a, b)| {
-                        let tab = self.c.symbols.table();
-                        let show =
-                            |t: &Ty| vec(rustlight::Printer::type_text(tab.clone(), t.clone()));
-                        self.c.transparent_clone(a, &BTreeSet::new()) && show(a) == show(b)
-                    });
-                if same
-                    && uses(init).contains(&prior)
-                    && last.get(&prior).is_none_or(|&j| j <= i)
-                    && !self.facts.protected.contains(&prior)
-                    && counts.get(&prev.0).is_none_or(|v| v.len() == 1)
-                {
-                    heads.insert(head);
-                    renames.insert(id, prev);
-                    rewrites.insert(i, prev);
-                    names.insert(name.into(), (head, hs, id));
-                    continue;
-                }
-            }
-            names.insert(name.into(), (i, sym, id));
-        }
-        for (i, s) in stmts.iter_mut().enumerate() {
-            if let Stmt::SLet(p, _, init) = s {
-                if let Some(&(sym, id)) = rewrites.get(&i) {
-                    if let Opt::Some(rhs) = std::mem::replace(init.as_mut(), Opt::None) {
-                        *s = Stmt::SExpr(
-                            Box::new(tree(Ekind::EAssign(
-                                Box::new(tree(Ekind::EVar(Ident::Local(sym, id)))),
-                                Box::new(rhs),
-                            ))),
-                            true,
-                        );
-                        self.changed += 1;
-                    }
-                } else if heads.contains(&i) {
-                    if let Pat::PVar(m, _) = p {
-                        *m = Mut::Mut;
-                    }
-                }
-            }
-        }
-        **ss = list(stmts);
-        if !renames.is_empty() {
-            Rename(&renames).block(b);
         }
     }
 }

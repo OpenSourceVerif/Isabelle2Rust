@@ -10,7 +10,7 @@ pub use rustlight::{
 pub use std::collections::{BTreeMap, BTreeSet};
 
 pub use rustlight::RL_Ident::PathRef as AstPath;
-pub fn written(AstPath::PathRef(ids,_): &AstPath) -> Vec<u64> {
+pub fn written(AstPath::PathRef(ids, _): &AstPath) -> Vec<u64> {
     vec(ids.clone())
 }
 pub fn ast_path(ids: Vec<u64>) -> AstPath {
@@ -103,9 +103,13 @@ pub trait Visit {
         self.block(b);
     }
     // A condition binds its pattern only after the scrutinee is visited.
-    fn condition_pattern(&mut self, _: &mut Pat) {}
+    fn pattern(&mut self, _: &mut Pat) {}
+    fn condition_pattern(&mut self, p: &mut Pat) {
+        self.pattern(p)
+    }
     fn arm(&mut self, a: &mut Arm) {
-        let Arm::Arm(_, guard, body) = a;
+        let Arm::Arm(p, guard, body) = a;
+        self.pattern(p);
         if let Opt::Some(e) = guard.as_mut() {
             self.expr(e);
         }
@@ -118,6 +122,9 @@ pub fn statements<V: Visit + ?Sized>(v: &mut V, b: &mut Blk) {
         Stmt::SLet(_, _, e) | Stmt::SReturn(e) => {
             if let Opt::Some(x) = e.as_mut() {
                 v.expr(x);
+            }
+            if let Stmt::SLet(p, ..) = s {
+                v.pattern(p);
             }
         }
         Stmt::SExpr(e, _) => v.expr(e),
@@ -137,11 +144,11 @@ pub fn expressions<V: Visit + ?Sized>(v: &mut V, e: &mut Expr) {
         }
         EStruct(_, _, fields) => each(fields, |(_, x)| v.expr(x)),
         EIdentity(_, _, x) => v.expr(x),
-        EField(x, _)
-        | EUnOp(_, x)
-        | ECast(x, _)
-        | EBorrow(_, x)
-        | EClosure(_, _, _, x) => v.expr(x),
+        EField(x, _) | EUnOp(_, x) | ECast(x, _) | EBorrow(_, x) => v.expr(x),
+        EClosure(_, args, _, x) => {
+            each(args, |(p, _)| v.pattern(p));
+            v.expr(x)
+        }
         EBoxNew(_, x) | ERcNew(_, x) => v.expr(x),
         EIndex(a, b) | EBinOp(_, a, b) | EAssign(a, b) => {
             v.expr(a);
@@ -164,15 +171,21 @@ pub fn expressions<V: Visit + ?Sized>(v: &mut V, e: &mut Expr) {
             v.expr(x);
             v.condition_pattern(p);
             v.block(b);
-            if let Opt::Some(x) = no.as_mut() { v.expr(x); }
+            if let Opt::Some(x) = no.as_mut() {
+                v.expr(x);
+            }
         }
         EIfLetChain(clauses, b, no) => {
             each(clauses, |(p, x)| {
                 v.expr(x);
-                if let Opt::Some(p) = p { v.condition_pattern(p); }
+                if let Opt::Some(p) = p {
+                    v.condition_pattern(p);
+                }
             });
             v.block(b);
-            if let Opt::Some(x) = no.as_mut() { v.expr(x); }
+            if let Opt::Some(x) = no.as_mut() {
+                v.expr(x);
+            }
         }
         EIf(c, b, no) => {
             v.expr(c);
@@ -230,43 +243,29 @@ pub fn ids(p: &Pat) -> BTreeSet<u64> {
     });
     result
 }
-#[derive(Default)]
-pub struct Symbols {
-    pub names: Vec<String>,
-    table: std::cell::OnceCell<Symtab>,
+pub(crate) fn top_functions(items: &mut List<Item>, mut f: impl FnMut(&mut FnDecl)) {
+    each(items, |item| match item {
+        Item::IFn(decl) => f(decl),
+        Item::IImpl(_, _, _, _, _, fs) => each(fs, &mut f),
+        _ => (),
+    });
 }
-impl Symbols {
-    pub fn new(tab: &Symtab) -> Self {
-        let Symtab::SymTab(xs) = tab;
-        Self {
-            table: std::cell::OnceCell::from(tab.clone()),
-            names: vec(xs.clone())
-                .into_iter()
-                .map(|s| String::from_utf8(vec(s)).expect("UTF-8 symbol"))
-                .collect(),
+pub(crate) fn functions(items: &mut List<Item>, mut f: impl FnMut(&mut FnDecl)) {
+    struct Nested<'a, F>(&'a mut F);
+    impl<F: FnMut(&mut FnDecl)> Visit for Nested<'_, F> {
+        fn function(&mut self, decl: &mut FnDecl) {
+            (self.0)(decl);
+            let FnDecl::FnDecl(_, _, _, body) = decl;
+            self.block(body);
         }
     }
-    pub fn name(&self, id: u64) -> &str {
-        &self.names[id as usize]
-    }
-    pub fn intern(&mut self, s: &str) -> u64 {
-        if let Some(i) = self.names.iter().position(|v| v == s) {
-            return i as u64;
-        }
-        self.table.take();
-        self.names.push(s.to_owned());
-        (self.names.len() - 1) as u64
-    }
-    pub fn table(&self) -> Symtab {
-        self.table
-            .get_or_init(|| {
-                Symtab::SymTab(list(
-                    self.names
-                        .iter()
-                        .map(|s| List::from_source(s.as_bytes()))
-                        .collect(),
-                ))
-            })
-            .clone()
+    top_functions(items, |decl| Nested(&mut f).function(decl));
+}
+
+// A whole-value binding in an @ pattern shadows a spelling just like a simple let.
+pub fn bound_name(p: &Pat) -> Option<(u64, u64)> {
+    match p {
+        Pat::PAt(_, Ident::Local(n, id), _) => Some((*n, *id)),
+        _ => binding(p),
     }
 }

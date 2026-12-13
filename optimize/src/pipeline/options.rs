@@ -1,0 +1,13 @@
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub analysis_only: bool,
+    pub disable_copy: bool,
+    pub keep_unused_copy: bool,
+    pub disable_mut: bool,
+    pub disable_borrow: bool,
+    pub disable_prefer_owned: bool,
+    pub disable_last_use: bool,
+    pub disable_binding_cleanup: bool,
+    pub disable_closure: bool,
+    pub disable_match_cleanup: bool,
+}

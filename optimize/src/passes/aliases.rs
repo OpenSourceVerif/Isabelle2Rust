@@ -1,4 +1,4 @@
-use super::{package::*, tree::*};
+use crate::{analysis::*, frontend::*, transform::*};
 
 fn complexity(t: &Ty, n: u64) -> u64 {
     match t {
@@ -81,7 +81,12 @@ impl Aliases<'_> {
             }
             let id = self.symbols.intern(&name);
             self.known.insert(lookup, id);
-            let params = list(names.into_iter().map(|n| Gparam::GPType(n, List::nil())).collect());
+            let params = list(
+                names
+                    .into_iter()
+                    .map(|n| Gparam::GPType(n, List::nil()))
+                    .collect(),
+            );
             let item = Item::IAlias(Vis::Pub, id, params, List::nil(), normalized);
             self.new.push(item);
             id
@@ -153,8 +158,8 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols) {
         });
         if !a.new.is_empty() {
             {
-            a.new.extend(take(items));
-            *items = list(a.new);
+                a.new.extend(take(items));
+                *items = list(a.new);
             }
         }
     });

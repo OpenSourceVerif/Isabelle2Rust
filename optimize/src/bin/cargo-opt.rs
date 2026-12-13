@@ -28,6 +28,7 @@ fn main() -> ExitCode {
 }
 
 struct Config {
+    roundtrip: bool,
     target: PathBuf,
     output_root: Option<PathBuf>,
     keep_unused_copy: bool,
@@ -77,6 +78,7 @@ fn run() -> Result<Summary, String> {
     };
     write_optimized_sources(
         &source_root,
+        config.roundtrip,
         config.keep_unused_copy,
         config.pipeline,
         &mut summary,
@@ -102,6 +104,7 @@ fn parse_args() -> Result<Config, String> {
     // flexible.
     let mut target = None;
     let mut output_root = None;
+    let mut roundtrip = false;
     let mut keep_unused_copy = false;
     let mut analysis_report = None;
     let mut pipeline = PipelineOptions::default();
@@ -115,6 +118,8 @@ fn parse_args() -> Result<Config, String> {
             output_root = Some(PathBuf::from(value));
         } else if let Some(value) = arg.to_str().and_then(|arg| arg.strip_prefix("--out-dir=")) {
             output_root = Some(PathBuf::from(value));
+        } else if arg == "--roundtrip" {
+            roundtrip = true;
         } else if arg == "--analysis-only" {
             pipeline.analysis_only = true;
         } else if arg == "--analysis-report" {
@@ -154,7 +159,11 @@ fn parse_args() -> Result<Config, String> {
         }
     }
 
+    if roundtrip && (pipeline != PipelineOptions::default() || keep_unused_copy) {
+        return Err("--roundtrip cannot be combined with analysis or pass options".into());
+    }
     Ok(Config {
+        roundtrip,
         target: target.unwrap_or(env::current_dir().map_err(|err| err.to_string())?),
         output_root,
         keep_unused_copy,
@@ -167,6 +176,7 @@ fn help_text() -> String {
     "usage: cargo opt [package-path] [--out-dir path] [--keep-unused-copy] [--disable-copy] [--disable-borrow] [--disable-prefer-owned] [--disable-mut] [--disable-last-use] [--disable-closure] [diagnostic options]\n\
      writes optimized Rust files to <package-path>/opt/src by default\n\
      and generates <package-path>/opt/Cargo.toml for cargo run-opt\n\
+     --roundtrip prints and reparses without optimization\n\
      --analysis-only analyzes the input without writing a crate\n\
      --analysis-report PATH writes the package analysis as JSON\n\
      --keep-unused-copy keeps generated _copy functions even when no call site uses them\n\
@@ -210,6 +220,7 @@ fn find_package_root(start: &Path) -> Result<PathBuf, String> {
 
 fn write_optimized_sources(
     source_root: &Path,
+    roundtrip: bool,
     keep_unused_copy: bool,
     pipeline: PipelineOptions,
     summary: &mut Summary,
@@ -226,13 +237,17 @@ fn write_optimized_sources(
             source,
         });
     }
-    let mut package = stage2::optimize(
-        inputs,
-        stage2::Options {
-            keep_unused_copy,
-            ..pipeline
-        },
-    )?;
+    let mut package = if roundtrip {
+        stage2::roundtrip(inputs)
+    } else {
+        stage2::optimize(
+            inputs,
+            stage2::Options {
+                keep_unused_copy,
+                ..pipeline
+            },
+        )
+    }?;
     if let Some(rows) = package.report["files"].as_array_mut() {
         for (row, path) in rows.iter_mut().zip(&sources) {
             row["path"] = format!("src/{}", relative_to(path, source_root).display()).into();

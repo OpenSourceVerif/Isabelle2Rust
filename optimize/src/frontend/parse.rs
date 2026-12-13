@@ -1,0 +1,241 @@
+use super::*;
+use crate::transform::*;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use std::str::FromStr;
+fn split(source: &str) -> Vec<&str> {
+    // Token trees supply byte offsets only. The generated Parser constructs
+    // every AST. Keep raw items and inner crate attributes at their positions.
+    let Ok(tokens) = TokenStream::from_str(source) else {
+        return vec![source];
+    };
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let mut start = 0;
+    let mut parts = Vec::new();
+    let mut kind = None;
+    let mut inner = false;
+    for (i, token) in tokens.iter().enumerate() {
+        let boundary = match token {
+            TokenTree::Punct(p) if p.as_char() == ';' => true,
+            TokenTree::Punct(p)
+                if p.as_char() == '!'
+                    && i > 0
+                    && matches!(&tokens[i-1],TokenTree::Punct(p) if p.as_char()=='#') =>
+            {
+                inner = true;
+                false
+            }
+            TokenTree::Group(g) if inner && g.delimiter() == Delimiter::Bracket => true,
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                matches!(kind, Some("body"))
+            }
+            TokenTree::Ident(id) => {
+                match id.to_string().as_str() {
+                    "fn" | "enum" | "struct" | "union" | "trait" | "impl" | "mod"
+                    | "macro_rules"
+                        if kind != Some("semi") =>
+                    {
+                        kind = Some("body")
+                    }
+                    "use" | "type" | "static" if kind.is_none() => kind = Some("semi"),
+                    "const" if kind.is_none() => kind = Some("const"),
+                    _ => (),
+                }
+                false
+            }
+            _ => false,
+        };
+        if boundary {
+            let end = token.span().byte_range().end;
+            if let Some(fragment) = source.get(start..end) {
+                parts.push(fragment);
+            } else {
+                return vec![source];
+            }
+            start = end;
+            kind = None;
+            inner = false;
+        }
+    }
+    if start < source.len() {
+        parts.push(&source[start..]);
+    }
+    parts
+}
+// Raw code can contribute declarations without ever becoming a rewrite target.
+fn declaration(fragment: &str) -> Option<String> {
+    let tokens = TokenStream::from_str(fragment).ok()?;
+    for t in tokens {
+        if let TokenTree::Ident(id) = t {
+            match id.to_string().as_str() {
+                "pub" | "unsafe" | "async" | "extern" => continue,
+                "struct" | "enum" | "use" | "type" => return Some(fragment.to_owned()),
+                "fn" => {
+                    let last = TokenStream::from_str(fragment).ok()?.into_iter().last()?;
+                    if matches!(&last,TokenTree::Group(g) if g.delimiter()==Delimiter::Brace) {
+                        return Some(format!(
+                            "{} {{}}",
+                            fragment.get(..last.span().byte_range().start)?
+                        ));
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+    }
+    None
+}
+fn raw_impl_effects(fragment: &str, effects: &mut Vec<(String, String)>) {
+    let Ok(stream) = TokenStream::from_str(fragment) else {
+        return;
+    };
+    let tokens: Vec<_> = stream.into_iter().collect();
+    let ident = |i: usize| {
+        tokens.get(i).and_then(|t| {
+            if let TokenTree::Ident(id) = t {
+                Some(id.to_string())
+            } else {
+                None
+            }
+        })
+    };
+    let Some(start) = (0..tokens.len()).find(|&i| ident(i).as_deref() == Some("impl")) else {
+        return;
+    };
+    let Some(end) = (start + 1..tokens.len())
+        .find(|&i| matches!(&tokens[i],TokenTree::Group(g) if g.delimiter()==Delimiter::Brace))
+    else {
+        return;
+    };
+    let mut i = start + 1;
+    if matches!(tokens.get(i),Some(TokenTree::Punct(p)) if p.as_char()=='<') {
+        let mut depth = 0;
+        while i < end {
+            if let TokenTree::Punct(p) = &tokens[i] {
+                match p.as_char() {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    _ => (),
+                }
+            }
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    let split = (i..end).find(|&n| ident(n).as_deref() == Some("for"));
+    let (effect, ty) = if let Some(split) = split {
+        let Some(tr) = (i..split)
+            .filter_map(ident)
+            .find(|v| matches!(v.as_str(), "Drop" | "Clone" | "Copy"))
+        else {
+            return;
+        };
+        (tr, split + 1)
+    } else {
+        let TokenTree::Group(body) = &tokens[end] else {
+            return;
+        };
+        let items: Vec<_> = body.stream().into_iter().collect();
+        if !items
+            .windows(2)
+            .any(|w| w[0].to_string() == "fn" && w[1].to_string() == "clone")
+        {
+            return;
+        }
+        ("InherentClone".into(), i)
+    };
+    let name = (ty..end)
+        .take_while(|&i| {
+            !matches!(&tokens[i],TokenTree::Punct(p) if p.as_char()=='<')
+                && ident(i).as_deref() != Some("where")
+        })
+        .filter_map(ident)
+        .last();
+    if let Some(n) = name {
+        effects.push((effect, n));
+    }
+}
+fn collect_facts(fragment: &str, module: &str, tab: &mut Symtab, facts: &mut Modules) {
+    if let Some(header) = declaration(fragment) {
+        if let Opt::Some((next, tree)) =
+            rustlight::Parser::parse_module(tab.clone(), List::from_source(header.as_bytes()))
+        {
+            *tab = next;
+            facts.push((module.into(), tree));
+        }
+    }
+}
+
+pub(crate) fn parse(sources: Vec<Source>, collect: bool) -> ParsedPackage {
+    let mut tab = rustlight::RL_Ident::initial_symtab();
+    let mut mods = Modules::new();
+    let mut declarations = Modules::new();
+    let mut effects = Vec::new();
+    let mut proven = BTreeMap::new();
+    let mut layout = Vec::new();
+    for src in sources {
+        let mut parts = Vec::new();
+        if src.source.lines().next() == Some("// @isabelle2rust:raw_code_module")
+            || src
+                .source
+                .lines()
+                .any(|l| l.trim() == "// @isabelle2rust:compound_where")
+        {
+            if collect {
+                raw_copy::collect(&src.module, &src.source, &mut proven);
+                for f in split(&src.source) {
+                    raw_impl_effects(f, &mut effects);
+                    collect_facts(f, &src.module, &mut tab, &mut declarations);
+                }
+            }
+            parts.push(Part::Original(src.source));
+        } else {
+            for fragment in split(&src.source) {
+                if fragment.trim().is_empty() {
+                    continue;
+                }
+                let parsed = if fragment.trim_start().starts_with("#!") {
+                    Opt::None
+                } else {
+                    rustlight::Parser::parse_module(
+                        tab.clone(),
+                        List::from_source(fragment.as_bytes()),
+                    )
+                };
+                match parsed {
+                    Opt::Some((next, module)) => {
+                        tab = next;
+                        parts.push(Part::Parsed(mods.len()));
+                        mods.push((src.module.clone(), module));
+                    }
+                    Opt::None => {
+                        if collect {
+                            raw_impl_effects(fragment, &mut effects);
+                            collect_facts(fragment, &src.module, &mut tab, &mut declarations);
+                        }
+                        parts.push(Part::Original(fragment.to_owned()));
+                    }
+                }
+            }
+        }
+        layout.push((src.module, parts));
+    }
+    let mut s = Symbols::new(&tab);
+    s.intern("crate");
+    for (name, Module::Module(path, _)) in &mut mods {
+        *path = list(name.split("::").skip(1).map(|n| s.intern(n)).collect());
+    }
+
+    ParsedPackage {
+        mods,
+        layout,
+        symbols: s,
+        raw: RawFacts {
+            declarations,
+            effects,
+            proven,
+        },
+    }
+}

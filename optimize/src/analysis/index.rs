@@ -1,43 +1,4 @@
-use super::tree::*;
-
-pub type Modules = Vec<(String, Module)>;
-
-pub fn items_at(
-    items: &mut List<Item>,
-    module: &str,
-    symbols: &Symbols,
-    f: &mut impl FnMut(&str, &mut List<Item>),
-) {
-    // Inner lint attributes wrap a whole scope. Keep inserted items inside it.
-    if !matches!(items.clone().pop(), Some(Item::IModuleLints(..))) {
-        f(module, items);
-    }
-    each(items, |item| {
-        let mut item = item;
-        while let Item::IAttributed(_, inner) = item { item=inner.as_mut(); }
-        let nested = match item {
-            Item::IModuleLints(_,inner) => {items_at(inner,module,symbols,f); None}
-            Item::IMod(_, name, body) => Some((name, body)),
-            _ => None,
-        };
-        if let Some((name, body)) = nested {
-            if let Opt::Some(inner) = body.as_mut() {
-                items_at(
-                    inner,
-                    &format!("{module}::{}", symbols.name(*name)),
-                    symbols,
-                    f,
-                );
-            }
-        }
-    });
-}
-pub fn scopes(modules: &mut Modules, symbols: &Symbols, mut f: impl FnMut(&str, &mut List<Item>)) {
-    for (name, Module::Module(_, items)) in modules {
-        items_at(items, name, symbols, &mut f);
-    }
-}
-
+use crate::{frontend::*, transform::*};
 #[derive(Clone)]
 pub struct Data {
     pub module: String,
@@ -60,9 +21,6 @@ pub struct Index {
     pub trivial_copy: BTreeSet<String>,
     pub manual_copy: BTreeSet<String>,
     pub drops: BTreeSet<String>,
-}
-pub fn qname(m: &str, n: &str) -> String {
-    format!("{m}::{n}")
 }
 fn import_path(module: &str, mut parts: Vec<String>) -> String {
     let mut base = Vec::new();
@@ -95,7 +53,9 @@ impl Index {
         scopes(mods, s, |m, items| {
             for item in vec(items.clone()) {
                 let mut item = item;
-                while let Item::IAttributed(_, inner) = item { item = *inner; }
+                while let Item::IAttributed(_, inner) = item {
+                    item = *inner;
+                }
                 match item {
                     Item::IFn(FnDecl::FnDecl(_, _, sig, _)) => {
                         let FnSig::FnSig(n, ..) = sig;
@@ -363,4 +323,52 @@ pub fn subst(t: &Ty, sub: &BTreeMap<u64, Ty>) -> Ty {
     let mut v = t.clone();
     type_children(&mut v, |t| *t = subst(t, sub));
     v
+}
+
+pub(crate) fn build_index(mods: &mut Modules, s: &Symbols, raw: RawFacts) -> Index {
+    let RawFacts {
+        mut declarations,
+        effects,
+        proven,
+    } = raw;
+    let editable = mods.len();
+    mods.append(&mut declarations);
+    let mut index = Index::new(mods, s);
+    mods.truncate(editable);
+    index.trivial_copy = proven
+        .into_iter()
+        .filter_map(|(k, n)| {
+            index
+                .data
+                .get(&k)
+                .is_some_and(|d| d.params.len() == n)
+                .then_some(k)
+        })
+        .collect();
+    for (effect, name) in effects {
+        for k in index.data.keys() {
+            if k.rsplit("::").next() == Some(name.as_str()) {
+                match effect.as_str() {
+                    "Drop" => {
+                        index.drops.insert(k.clone());
+                    }
+                    "InherentClone" => {
+                        index.inherent_clone.insert(k.clone());
+                        index.custom_clone.insert(k.clone());
+                    }
+                    "Clone" => {
+                        index.custom_clone.insert(k.clone());
+                    }
+                    "Copy" => {
+                        index.manual_copy.insert(k.clone());
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    index
+        .trivial_copy
+        .retain(|k| !index.inherent_clone.contains(k) && !index.drops.contains(k));
+    index
 }

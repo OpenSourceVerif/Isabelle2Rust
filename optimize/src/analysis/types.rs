@@ -1,138 +1,5 @@
-use super::{package::*, tree::*};
-
-pub struct Resolver<'a> {
-    next: u64,
-    vars: BTreeMap<u64, u64>,
-    pub symbols: &'a Symbols,
-    pub index: &'a Index,
-    pub module: &'a str,
-}
-impl<'a> Resolver<'a> {
-    pub fn new(module: &'a str, symbols: &'a Symbols, index: &'a Index) -> Self {
-        Self {
-            next: 0,
-            vars: BTreeMap::new(),
-            symbols,
-            index,
-            module,
-        }
-    }
-    fn pattern(&mut self, p: &mut Pat) {
-        let mut group = BTreeMap::new();
-        pat_each(p, &mut |p| {
-            if let Pat::PRawIdent(n) = p {
-                if self.symbols.name(*n).starts_with(char::is_uppercase)
-                    || self
-                        .index
-                        .resolve(self.module, &[*n], self.symbols, |k| {
-                            self.index.constants.contains(k)
-                        })
-                        .is_some()
-                {
-                    return;
-                }
-                *p = Pat::PVar(Mut::Shared, Ident::Raw(*n));
-            }
-            if let Pat::PVar(_, name) | Pat::PAt(_, name, _) = p {
-                let sym = match name {
-                    Ident::Raw(n) | Ident::Local(n, _) => *n,
-                    _ => return,
-                };
-                let id = *group.entry(sym).or_insert_with(|| {
-                    self.next += 1;
-                    self.next
-                });
-                *name = Ident::Local(sym, id);
-                self.vars.insert(sym, id);
-            }
-        });
-    }
-}
-impl Visit for Resolver<'_> {
-    fn function(&mut self, f: &mut FnDecl) {
-        let outer = std::mem::take(&mut self.vars);
-        let FnDecl::FnDecl(_, _, FnSig::FnSig(_, _, args, _, _), b) = f;
-        each(args, |(p, _)| self.pattern(p));
-        self.block(b);
-        self.vars = outer;
-    }
-    fn block(&mut self, b: &mut Blk) {
-        let saved = self.vars.clone();
-        let Blk::Body(ss, tail) = b;
-        for stmt in vec(*ss.clone()) {
-            if let Stmt::SLocalFn(f) = stmt {
-                let FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _) = *f;
-                self.next += 1;
-                self.vars.insert(n, self.next);
-            }
-        }
-        each(ss, |stmt| match stmt {
-            Stmt::SLet(p, _, init) => {
-                if let Opt::Some(e) = init.as_mut() {
-                    self.expr(e);
-                }
-                self.pattern(p);
-            }
-            Stmt::SExpr(e, _) => self.expr(e),
-            Stmt::SReturn(e) => {
-                if let Opt::Some(e) = e.as_mut() {
-                    self.expr(e);
-                }
-            }
-            Stmt::SLocalFn(f) => self.function(f),
-            _ => (),
-        });
-        if let Opt::Some(e) = tail.as_mut() {
-            self.expr(e);
-        }
-        self.vars = saved;
-    }
-    fn arm(&mut self, a: &mut Arm) {
-        let saved = self.vars.clone();
-        let Arm::Arm(p, g, e) = a;
-        self.pattern(p);
-        if let Opt::Some(g) = g.as_mut() {
-            self.expr(g);
-        }
-        self.expr(e);
-        self.vars = saved;
-    }
-    fn expr(&mut self, e: &mut Expr) {
-        match node(e) {
-            Ekind::EVar(Ident::Raw(n) | Ident::Local(n, _)) => {
-                if let Some(&id) = self.vars.get(n) {
-                    *node(e) = Ekind::EVar(Ident::Local(*n, id));
-                }
-            }
-            Ekind::EIfLet(p, x, yes, no) => {
-                self.expr(x);
-                let outer = self.vars.clone();
-                self.pattern(p);
-                self.block(yes);
-                self.vars = outer;
-                if let Opt::Some(x) = no.as_mut() { self.expr(x); }
-            }
-            Ekind::EIfLetChain(clauses, yes, no) => {
-                let outer = self.vars.clone();
-                each(clauses, |(p, x)| {
-                    self.expr(x);
-                    if let Opt::Some(p) = p { self.pattern(p); }
-                });
-                self.block(yes);
-                self.vars = outer;
-                if let Opt::Some(x) = no.as_mut() { self.expr(x); }
-            }
-            Ekind::EClosure(_, args, _, body) => {
-                let saved = self.vars.clone();
-                each(args, |(p, _)| self.pattern(p));
-                self.expr(body);
-                self.vars = saved;
-            }
-            _ => expressions(self, e),
-        }
-    }
-}
-
+use super::index::*;
+use crate::{frontend::*, transform::*};
 pub struct Context<'a> {
     pub index: &'a Index,
     pub symbols: &'a Symbols,
@@ -146,7 +13,7 @@ impl Context<'_> {
             None
         }
     }
-    fn standard_container(&self, path: &AstPath) -> bool {
+    pub(super) fn standard_container(&self, path: &AstPath) -> bool {
         let parts = written(path);
         let names: Vec<_> = parts.iter().map(|id| self.symbols.name(*id)).collect();
         match names.as_slice() {
@@ -399,7 +266,7 @@ impl Context<'_> {
         let mut sub = BTreeMap::new();
         for ((_, p), a) in vec(formal.clone()).iter().zip(vec(args.clone())) {
             if let Some(t) = infer(&a, types, self) {
-                super::copy::unify(p, &t, &keys, &mut sub);
+                unify(p, &t, &keys, &mut sub);
             }
         }
         let explicit = match kind(e) {
@@ -414,7 +281,7 @@ impl Context<'_> {
     }
 }
 pub type Types = BTreeMap<u64, Ty>;
-pub(super) fn allocation_is_builtin(path: &Opt<List<u64>>, c: &Context) -> bool {
+pub(crate) fn allocation_is_builtin(path: &Opt<List<u64>>, c: &Context) -> bool {
     let Opt::Some(path) = path else {
         return true;
     };
@@ -502,8 +369,12 @@ pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
             ))
         }
         ECast(_, t) => Some(c.canonical(t)),
-        EBoxNew(p, x) if allocation_is_builtin(p, c) => Some(Ty::TyBox(Box::new(infer(x, types, c)?))),
-        ERcNew(p, x) if allocation_is_builtin(p, c) => Some(Ty::TyRc(Box::new(infer(x, types, c)?))),
+        EBoxNew(p, x) if allocation_is_builtin(p, c) => {
+            Some(Ty::TyBox(Box::new(infer(x, types, c)?)))
+        }
+        ERcNew(p, x) if allocation_is_builtin(p, c) => {
+            Some(Ty::TyRc(Box::new(infer(x, types, c)?)))
+        }
         ETuple(xs) => Some(Ty::TyTuple(Box::new(list(
             vec(*xs.clone())
                 .iter()
@@ -561,7 +432,7 @@ fn ctor_type(
         };
         let mut collect = |formal: &Ty, value: &Expr| {
             if let Some(t) = infer(value, types, c) {
-                super::copy::unify(&dc.canonical(formal), &t, &params, &mut sub);
+                unify(&dc.canonical(formal), &t, &params, &mut sub);
             }
         };
         if let Some(xs) = args {
@@ -661,177 +532,20 @@ pub fn pattern_types(p: &Pat, ty: &Ty, types: &mut Types, c: &Context) {
         _ => (),
     }
 }
-#[derive(Clone)]
-pub struct BodyFacts {
-    pub types: Types,
-    pub protected: BTreeSet<u64>,
-    pub captures: BTreeSet<u64>,
-    pub persistent_loans: BTreeSet<u64>,
-    pub local_loans: BTreeMap<u64, BTreeSet<u64>>,
-}
-impl BodyFacts {
-    pub fn new(f: &FnDecl, c: &Context) -> Self {
-        let FnDecl::FnDecl(_, _, FnSig::FnSig(_, _, args, _, _), b) = f;
-        let mut facts = Self {
-            types: Types::new(),
-            protected: BTreeSet::new(),
-            captures: BTreeSet::new(),
-            persistent_loans: BTreeSet::new(),
-            local_loans: BTreeMap::new(),
-        };
-        for (p, t) in vec(args.clone()) {
-            pattern_types(&p, &c.underlying(&t), &mut facts.types, c);
-        }
-        // Only track a reference through its own last read when every use is a
-        // known non-retaining observation. Unknown calls, captures and aliases
-        // keep the original function-wide protection.
-        let mut reads = BTreeMap::<u64, usize>::new();
-        let mut observations = BTreeMap::<u64, usize>::new();
-        inspect(&tree(Ekind::EBlock(b.clone())), |e| {
-            if let Some(i) = local(e) {
-                *reads.entry(i).or_default() += 1;
+pub(crate) fn unify(formal: &Ty, actual: &Ty, params: &BTreeSet<u64>, out: &mut BTreeMap<u64, Ty>) {
+    if let Some(n) = generic_id(formal).filter(|n| params.contains(n)) {
+        out.insert(n, actual.clone());
+        return;
+    }
+    match (formal, actual) {
+        (Ty::TyAdt(_, a), Ty::TyAdt(_, b)) | (Ty::TyTuple(a), Ty::TyTuple(b)) => {
+            for (x, y) in vec(*a.clone()).iter().zip(vec(*b.clone())) {
+                unify(x, &y, params, out);
             }
-            if let Ekind::EMethod(x, n, ts, args, _) = kind(e) {
-                if matches!(c.symbols.name(*n), "len" | "is_empty")
-                    && ts.clone().pop().is_none()
-                    && args.clone().pop().is_none()
-                {
-                    if let Some(i) = local(x) {
-                        *observations.entry(i).or_default() += 1;
-                    }
-                }
-            }
-        });
-        let observers: BTreeSet<_> = observations
-            .into_iter()
-            .filter_map(|(id, n)| (reads.get(&id) == Some(&n)).then_some(id))
-            .collect();
-        struct Scan<'a, 'b> {
-            facts: &'a mut BodyFacts,
-            observers: &'a BTreeSet<u64>,
-            c: &'a Context<'b>,
         }
-        impl Visit for Scan<'_, '_> {
-            fn block(&mut self, b: &mut Blk) {
-                let Blk::Body(ss, t) = b;
-                each(ss, |s| match s {
-                    Stmt::SLet(p, ty, e) => {
-                        if let Opt::Some(x) = e.as_mut() {
-                            let local_loan = match (p as &Pat, &*ty, kind(x)) {
-                                (
-                                    Pat::PVar(Mut::Shared, Ident::Local(_, alias)),
-                                    Opt::None,
-                                    Ekind::EBorrow(Mut::Shared, place),
-                                ) if self.observers.contains(alias) => {
-                                    local(place).and_then(|owner| {
-                                        let t = self.facts.types.get(&owner)?;
-                                        let known = match t {
-                                            Ty::TyArray(..) | Ty::TySlice(_) => true,
-                                            Ty::TyAdt(path, _) if self.c.ty_name(t).is_none() => {
-                                                self.c.standard_container(path)
-                                            }
-                                            _ => false,
-                                        };
-                                        known.then_some((owner, *alias))
-                                    })
-                                }
-                                _ => None,
-                            };
-                            if let Some((owner, alias)) = local_loan {
-                                self.facts
-                                    .local_loans
-                                    .entry(owner)
-                                    .or_default()
-                                    .insert(alias);
-                            } else {
-                                self.expr(x);
-                            }
-                            let t = match ty {
-                                Opt::Some(t) => Some(self.c.underlying(t)),
-                                _ => infer(x, &self.facts.types, self.c),
-                            };
-                            if let Some(t) = t {
-                                pattern_types(p, &t, &mut self.facts.types, self.c);
-                            }
-                        }
-                    }
-                    Stmt::SExpr(x, _) => self.expr(x),
-                    Stmt::SReturn(t) => {
-                        if let Opt::Some(x) = t.as_mut() {
-                            self.expr(x);
-                        }
-                    }
-                    _ => (),
-                });
-                if let Opt::Some(x) = t.as_mut() {
-                    self.expr(x);
-                }
-            }
-            fn expr(&mut self, e: &mut Expr) {
-                match kind(e) {
-                    Ekind::EBorrow(_, x) => self.facts.protected.extend(uses(x)),
-                    Ekind::ECall(f, _, _) if path(f).is_none() => {
-                        self.facts.protected.extend(uses(f))
-                    }
-                    Ekind::EMethod(x, n, _, _, _) if *n != 0 => {
-                        self.facts.protected.extend(uses(x))
-                    }
-                    Ekind::EIfLet(p,x,_,_) => {
-                        if let Some(t) = infer(x, &self.facts.types, self.c) {
-                            pattern_types(p, &t, &mut self.facts.types, self.c);
-                        }
-                    }
-                    Ekind::EIfLetChain(cs,_,_) => {
-                        for (p, x) in vec(*cs.clone()) {
-                            if let (Opt::Some(p), Some(t)) = (p, infer(&x, &self.facts.types, self.c)) {
-                                pattern_types(&p, &t, &mut self.facts.types, self.c);
-                            }
-                        }
-                    }
-                    Ekind::EMatch(x, arms) => {
-                        if let Some(t) = infer(x, &self.facts.types, self.c) {
-                            for Arm::Arm(p, _, _) in vec(*arms.clone()) {
-                                pattern_types(&p, &t, &mut self.facts.types, self.c);
-                            }
-                        }
-                    }
-                    Ekind::EClosure(_, ps, _, x) => {
-                        let mut captured = uses(x);
-                        for (p, t) in vec(ps.clone()) {
-                            for id in ids(&p) {
-                                captured.remove(&id);
-                            }
-                            if let Opt::Some(t) = t {
-                                pattern_types(
-                                    &p,
-                                    &self.c.canonical(&t),
-                                    &mut self.facts.types,
-                                    self.c,
-                                );
-                            }
-                        }
-                        self.facts.captures.extend(&captured);
-                        self.facts.protected.extend(captured);
-                    }
-                    _ => (),
-                }
-                expressions(self, e);
-            }
-            fn function(&mut self, _: &mut FnDecl) {}
-        }
-        Scan {
-            facts: &mut facts,
-            observers: &observers,
-            c,
-        }
-        .block(&mut b.clone());
-        facts.persistent_loans = facts.protected.clone();
-        for (&owner, aliases) in &facts.local_loans {
-            if !aliases.is_disjoint(&facts.captures) {
-                facts.persistent_loans.insert(owner);
-            }
-            facts.protected.insert(owner);
-        }
-        facts
+        (Ty::TyBox(x), Ty::TyBox(y))
+        | (Ty::TyRc(x), Ty::TyRc(y))
+        | (Ty::TyRef(_, _, x), Ty::TyRef(_, _, y)) => unify(x, y, params, out),
+        _ => (),
     }
 }

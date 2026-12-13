@@ -1,4 +1,4 @@
-use super::{functions, package::*, resolve::*, tree::*};
+use crate::{analysis::*, frontend::*, transform::*};
 
 fn generic_set(t: &Ty, params: &BTreeSet<u64>) -> BTreeSet<u64> {
     let mut found = BTreeSet::new();
@@ -9,23 +9,6 @@ fn generic_set(t: &Ty, params: &BTreeSet<u64>) -> BTreeSet<u64> {
         found.extend(generic_set(child, params))
     });
     found
-}
-pub(super) fn unify(formal: &Ty, actual: &Ty, params: &BTreeSet<u64>, out: &mut BTreeMap<u64, Ty>) {
-    if let Some(n) = generic_id(formal).filter(|n| params.contains(n)) {
-        out.insert(n, actual.clone());
-        return;
-    }
-    match (formal, actual) {
-        (Ty::TyAdt(_, a), Ty::TyAdt(_, b)) | (Ty::TyTuple(a), Ty::TyTuple(b)) => {
-            for (x, y) in vec(*a.clone()).iter().zip(vec(*b.clone())) {
-                unify(x, &y, params, out);
-            }
-        }
-        (Ty::TyBox(x), Ty::TyBox(y))
-        | (Ty::TyRc(x), Ty::TyRc(y))
-        | (Ty::TyRef(_, _, x), Ty::TyRef(_, _, y)) => unify(x, y, params, out),
-        _ => (),
-    }
 }
 fn type_args(
     sig: &FnSig,
@@ -59,6 +42,12 @@ fn type_args(
 }
 
 pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &mut Index, keep: bool) {
+    derive_copy(mods, s, index);
+    let req = infer_requirements(mods, s, index);
+    specialize(mods, s, index, keep, req);
+}
+type Requirements = BTreeMap<String, BTreeSet<u64>>;
+fn derive_copy(mods: &mut Modules, s: &Symbols, index: &mut Index) {
     let mut blocked = index.drops.clone();
     blocked.extend(index.manual_copy.iter().cloned());
     let mut editable = BTreeSet::new();
@@ -148,6 +137,8 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &mut Index, keep: bool)
             }
         })
     });
+}
+fn infer_requirements(mods: &mut Modules, s: &Symbols, index: &Index) -> Requirements {
     let mut funcs = BTreeMap::new();
     let mut req: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     scopes(mods, s, |m, items| {
@@ -175,13 +166,13 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &mut Index, keep: bool)
                     }
                 });
                 req.insert(k.clone(), needed);
-                funcs.insert(k, (m.to_owned(), f));
+                funcs.insert(k, (m.to_owned(), f, facts));
             }
         }
     });
     loop {
         let mut next = req.clone();
-        for (k, (m, f)) in &funcs {
+        for (k, (m, f, facts)) in &funcs {
             let c = Context {
                 module: m,
                 symbols: s,
@@ -193,11 +184,10 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &mut Index, keep: bool)
             if available.is_empty() {
                 continue;
             }
-            let facts = BodyFacts::new(f, &c);
             inspect(&tree(Ekind::EBlock(b.clone())), |e| {
                 if let Ekind::ECall(target, ts, args) = kind(e) {
                     if let Some(callee) = index.function(m, target, s) {
-                        let sub = type_args(&index.funcs[&callee], target, ts, args, &facts, &c);
+                        let sub = type_args(&index.funcs[&callee], target, ts, args, facts, &c);
                         for p in req.get(&callee).into_iter().flatten() {
                             if let Some(t) = sub.get(p) {
                                 if c.is_copy(t, &available) {
@@ -216,7 +206,21 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &mut Index, keep: bool)
         }
         req = next;
     }
-    req.retain(|k, v| !v.is_empty() && !index.funcs.contains_key(&format!("{k}_copy")));
+    req.retain(|k, v| {
+        !v.is_empty()
+            && !s
+                .names
+                .contains(&format!("{}_copy", k.rsplit("::").next().unwrap()))
+    });
+    req
+}
+fn specialize(
+    mods: &mut Modules,
+    s: &mut Symbols,
+    index: &mut Index,
+    keep: bool,
+    req: Requirements,
+) {
     let copy = s.intern("Copy");
     let mut names = BTreeMap::new();
     for k in req.keys() {

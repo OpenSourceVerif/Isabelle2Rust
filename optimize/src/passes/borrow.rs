@@ -1,4 +1,4 @@
-use super::{package::*, resolve::*, tree::*};
+use crate::{analysis::*, frontend::*, transform::*};
 pub type Modes = BTreeMap<String, BTreeSet<usize>>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -314,18 +314,26 @@ impl Rewrite<'_, '_> {
             }
             EIfLet(_, x, b, n) => {
                 // Changing a matched place into a reference can change binding modes.
-                if !uses(x).is_disjoint(&self.shared) { self.safe = false; }
+                if !uses(x).is_disjoint(&self.shared) {
+                    self.safe = false;
+                }
                 self.adapt(x, Need::Value);
                 self.block(b, need);
-                if let Opt::Some(other) = n.as_mut() { self.adapt(other,need); }
+                if let Opt::Some(other) = n.as_mut() {
+                    self.adapt(other, need);
+                }
             }
             EIfLetChain(cs, b, n) => {
                 each(cs, |(p, x)| {
-                    if matches!(p, Opt::Some(_)) && !uses(x).is_disjoint(&self.shared) { self.safe = false; }
+                    if matches!(p, Opt::Some(_)) && !uses(x).is_disjoint(&self.shared) {
+                        self.safe = false;
+                    }
                     self.adapt(x, Need::Value);
                 });
                 self.block(b, need);
-                if let Opt::Some(other) = n.as_mut() { self.adapt(other,need); }
+                if let Opt::Some(other) = n.as_mut() {
+                    self.adapt(other, need);
+                }
             }
             EIf(x, b, n) => {
                 self.adapt(x, Need::Value);
@@ -562,6 +570,13 @@ pub fn borrow(
     index: &Index,
     prefer: bool,
 ) -> Result<usize, String> {
+    let (modes, functions) = solve(mods, s, index, prefer);
+    rewrite(mods, s, index, modes, functions)
+}
+
+type Bodies = BTreeMap<String, (String, FnDecl, BorrowBody)>;
+// Try candidates on detached bodies until every call agrees with the chosen modes.
+fn solve(mods: &mut Modules, s: &Symbols, index: &Index, prefer: bool) -> (Modes, Bodies) {
     let mut modes = Modes::new();
     let mut functions = BTreeMap::new();
     let empty = BTreeMap::new();
@@ -656,6 +671,15 @@ pub fn borrow(
         modes = next;
     }
     modes.retain(|_, v| !v.is_empty());
+    (modes, functions)
+}
+fn rewrite(
+    mods: &mut Modules,
+    s: &mut Symbols,
+    index: &Index,
+    modes: Modes,
+    functions: Bodies,
+) -> Result<usize, String> {
     let mut names = BTreeMap::new();
     for key in modes.keys() {
         let (module, base) = key.rsplit_once("::").unwrap();
