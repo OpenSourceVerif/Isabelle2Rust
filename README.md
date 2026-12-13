@@ -25,6 +25,7 @@ The project was tested with:
 ```text
 Isabelle2Rust/
 ├── translate/              # Stage-1 Rust backend for Isabelle/HOL code generation
+├── rustlight/              # Pinned Isabelle export used by Stage 2
 ├── optimize/               # Stage-2 Rust ownership-aware code optimizer
 ├── test/
 │   ├── HOL_Codegenerator/  # Official library-scale stress tests
@@ -37,10 +38,10 @@ Isabelle2Rust/
 │   └── results/            # Evaluation results
 └── ROOT                    # Isabelle session definitions
 
-RustLightAST/               # RustLight AST
+RustLightAST/               # Optional frontend sources and legacy optimizer dependency
 ```
 
-`Isabelle2Rust/` and `RustLightAST/` must be sibling directories.
+Stage 2 builds directly from the [pinned frontend](rustlight/EXPORT.md). Only frontend regeneration and the [legacy optimizer](optimize/legacy/Cargo.toml) require a sibling `RustLightAST/` checkout. See [Stage 2](optimize/README.md) for the independent build and roundtrip commands.
 
 ## 3. Installation
 
@@ -137,7 +138,7 @@ export OCAML_VERSION="$(ocamlopt -version)"
 
 `OCAML_VERSION` selects the version expected by the SBPF test runners.
 
-Clone the two repositories into the required layout:
+For a checkout that also includes the optional frontend sources, use the following layout.
 
 ```bash
 mkdir Isabelle2Rust-workspace

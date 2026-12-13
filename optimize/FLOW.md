@@ -1,10 +1,10 @@
 # OA 的调用流程、数据流与函数入口
 
-[打开交互图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [单独查看执行顺序](oa-execution.svg)
+旧目录图谱保留作历史对照，当前源码路径见下文。[打开交互图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [单独查看执行顺序](oa-execution.svg)
 
 从「端到端执行顺序」看两个入口在哪里汇合、各阶段何时执行。从「跨文件函数调用」追踪调用者和被调函数，从「跨阶段数据流」追踪 AST、索引、函数体事实和求解结果。每张分图中的节点都附有对应实现的源码节选，并可跳到上游或下游节点。
 
-本文对应 `rustlight-theories` 当前的默认 `cargo-opt`。现有 OA 在包内跨函数求解了 Copy 和 Borrow。它们分别决定“何时允许隐式复制”和“哪些参数可以借用”。当前缺少的是在这两项优化都生效后，从实际调用者和对外接口出发决定每个函数需要几个入口。
+本文对应 `refactor/stage2`的默认 `cargo-opt`。现有 OA 在包内跨函数求解了 Copy 和 Borrow。它们分别决定“何时允许隐式复制”和“哪些参数可以借用”。当前缺少的是在这两项优化都生效后，从实际调用者和对外接口出发决定每个函数需要几个入口。
 
 ## 1. 谁调用谁
 
@@ -13,27 +13,29 @@
 ```text
 main → run                                            {bin/cargo-opt.rs}
 ├─ write_optimized_sources → stage2::optimize
-│  └─ optimize_package                                {stage2/mod.rs}
+│  └─ optimize_package                                {pipeline/mod.rs}
 │     ├─ split → Parser::parse_module                 可解析项进入 mods
 │     ├─ collect_facts / raw_impl_effects             原文提供声明与约束
 │     │  raw_copy::collect                            标记模块另提供复制证据
-│     ├─ Index::new                                   {package.rs}
-│     ├─ pipeline                                     {mod.rs}
-│     │  ├─ Resolver::function                        {resolve.rs}  给局部绑定编号
-│     │  ├─ analysis                                  {mod.rs}      生成输入快照
-│     │  ├─ cleanup::matches                          {cleanup.rs}  匹配预清理
-│     │  ├─ copy::apply                               {copy.rs}
+│     ├─ Index::new                                   {analysis/index.rs}
+│     ├─ pipeline                                     {pipeline/mod.rs}
+│     │  ├─ Resolver::function                        {analysis/resolve.rs}  给局部绑定编号
+│     │  ├─ analysis                                  {pipeline/report.rs} 生成输入快照
+│     │  ├─ cleanup::matches                          {passes/cleanup/mod.rs}  匹配预清理
+│     │  ├─ copy::apply                               {passes/copy.rs}
 │     │  ├─ 对每个函数
-│     │  │  ├─ ownership::mutation                    {ownership.rs}
-│     │  │  └─ ownership::last_use → Liveness::block  {ownership.rs}
-│     │  ├─ borrow::borrow → transform                 {borrow.rs}
-│     │  └─ cleanup::finish                           {cleanup.rs}
+│     │  │  ├─ mutation::mutation                     {passes/mutation.rs}
+│     │  │  └─ last_use::last_use → Liveness::block   {passes/last_use.rs}
+│     │  ├─ borrow::borrow → solve → rewrite        {passes/borrow.rs}
+│     │  └─ cleanup::finish                           {passes/cleanup/mod.rs}
 │     │     ├─ matches、局部清理、bounds
-│     │     └─ aliases::apply                         {aliases.rs}
+│     │     └─ aliases::apply                         {passes/aliases.rs}
 │     └─ 按 layout 拼回原文和 Printer::print_module 的结果
 │  写出各 src 文件；按选项写分析报告
 └─ write_opt_manifest                                 {bin/cargo-opt.rs}
 ```
+
+`--roundtrip` 从 [parse](src/frontend/parse.rs) 直接到 [render](src/frontend/print.rs)，输出前重新解析打印片段。普通优化会在两者之间运行分析和改写。
 
 已持有 RustLight AST 的库调用方走另一条入口：`optimize_crate → Index::new → pipeline`。这条入口返回改写后的 crate 和报告。普通模式下 `analysis()` 的结果进入 JSON；后面各 pass 直接查索引、遍历 AST。若显式使用 `--analysis-only`，调度器在输入副本上记录 LastUse 判定并提前返回。
 
@@ -43,21 +45,21 @@ main → run                                            {bin/cargo-opt.rs}
 
 中间这一行由左向右读：**Copy 改过的函数体进入 Mut 和 LastUse，LastUse 改过的函数体进入 Borrow**。上面的索引被三个阶段共同查询，Copy 还会补入确认的类型事实和保留的特化签名。下面的回边分别表示泛型约束传播和借用模式试算，都是求解算法的迭代；每个函数的 LastUse 在正常改写路径上只执行一次。图中省略了匹配预清理和最终打印，其调用位置见上方调用树。
 
-**源码入口有两条数据流。** 普通可解析项进入 `mods`，运行优化后再打印。带原文标记的模块或未解析项留在 `layout`，输出时按原位置拼回。能识别的声明仍进入索引。对带标记的模块还调用 `raw_copy::collect`，从原文取得无条件、透明复制的证据。知道某个原文函数的签名，并不意味着已经掌握它内部的调用或能改写它。[CLI](src/bin/cargo-opt.rs) · [包处理与调度](src/stage2/mod.rs) · [原文证据](src/stage2/raw_copy.rs)
+**源码入口有两条数据流。** 普通可解析项进入 `mods`，运行优化后再打印。带原文标记的模块或未解析项留在 `layout`，输出时按原位置拼回。能识别的声明仍进入索引。对带标记的模块还调用 `raw_copy::collect`，从原文取得无条件、透明复制的证据。知道某个原文函数的签名，并不意味着已经掌握它内部的调用或能改写它。[CLI](src/bin/cargo-opt.rs) · [包处理与调度](src/pipeline/mod.rs) · [原文证据](src/frontend/raw_copy.rs)
 
 ### 谁生产数据，谁真正消费它
 
 | 数据 | 生产者 | 消费者和时点 |
 |---|---|---|
-| `Modules`、共享符号表 | 生成的 Parser 和 `optimize_package` | 各阶段按顺序读写同一批模块；Printer 用最终符号表打印。 |
-| `Index` | `package.rs::Index::new`，原文证据随后补入 | `Resolver` 和各阶段的 `Context` 查询模块、导入、函数签名、类型及 impl 信息。Copy 更新类型的 Copy 标记，裁剪后把现存函数签名补入索引。 |
+| `Modules`、共享符号表 | 生成的 Parser 和 `frontend/parse.rs` | 各阶段按顺序读写同一批模块；Printer 用最终符号表打印。 |
+| `Index` | `analysis/index.rs::Index::new`，原文证据随后补入 | `Resolver` 和各阶段的 `Context` 查询模块、导入、函数签名、类型及 impl 信息。Copy 更新类型的 Copy 标记，裁剪后把现存函数签名补入索引。 |
 | 局部绑定编号 | `resolve.rs::Resolver::function` | 编号留在 AST 上。后续遍历借此区分同名绑定。调用目标则可在需要时由 `Index::function` 查询。 |
-| 输入函数的调用、读取的绑定和类型 | `mod.rs::analysis` | 作为 JSON 的 `functions` 字段返回。Copy 和 Borrow 自行遍历当前 AST 并查索引，不读取这份 JSON。 |
-| `BodyFacts` | `resolve.rs::BodyFacts::new` | 按当前函数体建立类型、捕获、受保护绑定和借用关系。Mut 前、LastUse 前会分别建立；Borrow 在 LastUse 后为每个候选函数建立 `BorrowBody`，在试算中复用。 |
-| 反向活跃集、逐 clone 的理由 | `ownership.rs::last_use → Liveness::block` | 决定当前 clone 可以复制、移动还是保留。逐点理由进入报告。Borrow 消费已经改写的函数体。 |
+| 输入函数的调用、读取的绑定和类型 | `pipeline/report.rs::analysis` | 作为 JSON 的 `functions` 字段返回。Copy 和 Borrow 自行遍历当前 AST 并查索引，不读取这份 JSON。 |
+| `BodyFacts` | `analysis/facts.rs::BodyFacts::new` | 按当前函数体建立类型、捕获、受保护绑定和借用关系。Mut 前、LastUse 前会分别建立；Borrow 在 LastUse 后为每个候选函数建立 `BorrowBody`，在试算中复用。 |
+| 反向活跃集、逐 clone 的理由 | `passes/last_use.rs::last_use → Liveness::block` | 决定当前 clone 可以复制、移动还是保留。逐点理由进入报告。Borrow 消费已经改写的函数体。 |
 | `req`、`edges`、`modes` | Copy 建立前两项，Borrow 建立最后一项 | 各自在本阶段求解或裁剪，目前没有共同用于裁决最终入口数。见下两图。 |
 
-[调度与报告](src/stage2/mod.rs) · [函数体事实](src/stage2/resolve.rs) · [移动判定](src/stage2/ownership.rs)
+[调度与报告](src/pipeline/mod.rs) · [函数体事实](src/analysis/facts.rs) · [移动判定](src/passes/last_use.rs)
 
 ## 2. Copy 怎样产生第二个函数
 
@@ -79,7 +81,7 @@ flowchart TD
   P --> U["补入保留的签名，交给后续阶段"]
 ```
 
-这里有三个不同的决定。能为类型推导 `Copy`，可以直接改类型声明。某个泛型调用满足 `Copy`，可以采用不同实现。是否还需要原泛型函数，要看其余使用者及对外承诺。当前裁剪以**所有非特化函数**为起点，仅针对新生成的 `_copy`；它没有从选定的导出入口反推原函数能否删除。`--keep-unused-copy` 会跳过这次裁剪。[Copy 推导、调用改写与裁剪](src/stage2/copy.rs)
+这里有三个不同的决定。能为类型推导 `Copy`，可以直接改类型声明。某个泛型调用满足 `Copy`，可以采用不同实现。是否还需要原泛型函数，要看其余使用者及对外承诺。当前裁剪以**所有非特化函数**为起点，仅针对新生成的 `_copy`；它没有从选定的导出入口反推原函数能否删除。`--keep-unused-copy` 会跳过这次裁剪。[Copy 推导、调用改写与裁剪](src/passes/copy.rs)
 
 ## 3. Borrow 怎样产生两个入口
 
@@ -97,7 +99,7 @@ flowchart TD
   H --> I["cleanup::finish → aliases::apply → 打印"]
 ```
 
-`transform` 同时追踪读取、返回、消费和共享需求。调用点若会在同一次调用中先借用某值、后移动它，当前实现会保留按值调用。**原名转发入口的生成条件只有“该函数选中了至少一个借用参数”**。这一分支没有检查旧入口是否有调用者，也没有检查该函数是否为私有。收尾阶段做结构清理，没有跨 Copy 和 Borrow 的入口裁剪。Borrow 的候选签名扫描位于模块项 `Item::IFn`；Mut 和 LastUse 的遍历范围还包括 impl 方法和嵌套函数。[Borrow 求解与转发入口](src/stage2/borrow.rs) · [函数遍历](src/stage2/mod.rs) · [收尾](src/stage2/cleanup.rs)
+`transform` 同时追踪读取、返回、消费和共享需求。调用点若会在同一次调用中先借用某值、后移动它，当前实现会保留按值调用。**原名转发入口的生成条件只有“该函数选中了至少一个借用参数”**。这一分支没有检查旧入口是否有调用者，也没有检查该函数是否为私有。收尾阶段做结构清理，没有跨 Copy 和 Borrow 的入口裁剪。Borrow 的候选签名扫描位于模块项 `Item::IFn`；Mut 和 LastUse 的遍历范围还包括 impl 方法和嵌套函数。[Borrow 求解与转发入口](src/passes/borrow.rs) · [函数遍历](src/transform/mod.rs) · [收尾](src/passes/cleanup/mod.rs)
 
 ### 两步叠加在真实输出里留下了什么
 

@@ -1,6 +1,34 @@
 # Stage 2 验收与论文对照
 
-工作分支为 `rustlight-theories`。验收使用 Isabelle2025、Rust 1.94.0 和分文件导出的 RustLight 前端。下文的编译、结构断言和运行时行为对照分别计数。运行时结论限于列出的语料和输入。
+## refactor/stage2 验收
+
+本次在 zjulab 使用 Rust 1.94.0，固定 [RustLightAST 5426dea 分文件前端](../rustlight/EXPORT.md) 和 RustLightOA cfe14e4 样例。`948e329` 直接接入该前端有 AST 接口不兼容，性能对照采用已适配接口、尚未拆分模块的 `34a9102`。归档目录为 `runs/refactor-stage2.Kndnj4pt`。
+
+| 检查 | 结果 |
+| --- | --- |
+| 默认入口 | 独立目录通过 2 项 CLI、26 项原生 AST 和 8 项新增回归。旧库单独通过 175 项测试。 |
+| 编译 | 20 个固定包共 54 个文件，原包、无优化往返及优化包均通过 cargo check。两种输出都没有回退到原文。优化前后字面 `.clone()` 计数为 617 和 56。 |
+| Stage 1 | 服务器上的 InfixPrecedence 和 Tuple 两包均通过三路检查。InfixPrecedence 另用 `make opt` 生成并构建 3 个源文件。 |
+| 运行结果 | [差分脚本](tests/acceptance.py) 在种子 7649 和 20261203 上各生成 120 个函数，往返模式各对比 600 次。反馈扩充后分别为 138、136 个函数，逐一运行默认和 8 种关闭单项优化的配置，每种配置合计 1370 次结果对比，全部一致。标记的 opaque.rs 逐字节保留。 |
+| 性能 | [配对脚本](tests/compare_stage2.py) 在种子 7649 的完整输入上预热后交替运行 11 轮。CLI 中位数从 200.060 ms 到 199.758 ms，优化后 Rust 文件相同。无优化模式含第二次解析，为 305.137 ms。四路 release 程序输出的 700 行相同，单次进程运行约 1–2 ms，不能据此推断运行时提速。 |
+
+[新增回归](tests/roundtrip.rs) 包含曾触发 E0382 的短路赋值、模式遮蔽、特化名称冲突、条件链、循环与原文片段。测试范围限于所列输入。优化后的语义保持仍需单独证明。
+
+从 Isabelle2Rust 根目录运行以下命令。默认测试只依赖仓库内的快照和缓存的 Cargo 依赖。旧库测试需要相邻 RustLightAST，固定样例需要相邻 RustLightOA，`--local-exports` 使用已有 Stage 1 导出。配对脚本使用独立目标目录构建的两份 release 二进制，最后一个参数应为新目录。
+
+```sh
+make oa-frontend
+cargo +1.94.0 test --all-targets --locked --offline --manifest-path optimize/Cargo.toml
+cargo +1.94.0 test --all-targets --locked --offline --manifest-path optimize/legacy/Cargo.toml
+python3 optimize/tests/acceptance.py --local-exports --work /tmp/stage2-local
+python3 optimize/tests/acceptance.py --seed 7649 --cases 120 --work /tmp/stage2-7649
+python3 optimize/tests/acceptance.py --seed 20261203 --cases 120 --work /tmp/stage2-20261203
+python3 optimize/tests/compare_stage2.py "$BEFORE" "$AFTER" /tmp/stage2-7649 /tmp/stage2-perf
+```
+
+## 历史记录
+
+以下结果来自此前的 `rustlight-theories` 分支。验收使用 Isabelle2025、Rust 1.94.0 和分文件导出的 RustLight 前端。下文的编译、结构断言和运行时行为对照分别计数。运行时结论限于列出的语料和输入。
 
 ## 验收结果
 

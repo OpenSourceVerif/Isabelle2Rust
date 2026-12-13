@@ -1,8 +1,8 @@
 # RustLight Stage 2 所有权优化器
 
-`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。旧 `RustModule` 库入口保留给原有调用方。[调度实现](src/stage2/mod.rs) · [验收记录](ACCEPTANCE.md)
+`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。旧 `RustModule` 调用方可将 Cargo 依赖路径改为 [optimize/legacy](legacy/Cargo.toml)，这一对照库仍需相邻的 RustLightAST。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
 
-[打开 OA 调用与数据流图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [阅读阶段说明与入口保留条件](FLOW.md)
+历史图谱对应重构前的目录。[打开 OA 调用与数据流图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [阅读阶段说明与入口保留条件](FLOW.md)
 
 ## 端到端执行流程
 
@@ -34,7 +34,7 @@ flowchart TD
 | Borrow | 从候选参数集合开始，结合函数体及被调函数需求逐轮剔除候选，直到集合稳定。按 `Safe` 和 `PreferOwned` 改写，必要时在值边界复制。已知直接调用可转到借用版，原签名的转发入口继续服务于原文调用者、函数值和包外调用。 |
 | 结构清理 | 匹配覆盖检查保留各列之间的关联和守卫回退路径。随后整理尾绑定、闭包捕获别名、布尔式和约束，最后生成复杂类型别名。 |
 
-**为什么 LastUse 可以先做。** 它回答的是在当前所有权签名下，这个 clone 是否可以移动。Borrow 接下来分析的正是这个已形成的移动。如果参数变成引用，Borrow 必须证明该使用可以直接借用、合法取值，或应保留原参数签名。这个判断也覆盖赋值右侧、返回值和递归调用。新入口每个函数只执行一遍 LastUse；Borrow 的参数不动点是另一项分析。[LastUse 与 Mut](src/stage2/ownership.rs) · [Borrow](src/stage2/borrow.rs)
+**为什么 LastUse 可以先做。** 它回答的是在当前所有权签名下，这个 clone 是否可以移动。Borrow 接下来分析的正是这个已形成的移动。如果参数变成引用，Borrow 必须证明该使用可以直接借用、合法取值，或应保留原参数签名。这个判断也覆盖赋值右侧、返回值和递归调用。新入口每个函数只执行一遍 LastUse；Borrow 的参数不动点是另一项分析。[LastUse](src/passes/last_use.rs) · [Mut](src/passes/mutation.rs) · [Borrow](src/passes/borrow.rs)
 
 ## 文件依赖关系
 
@@ -48,15 +48,15 @@ flowchart LR
     T --> Q["Printer"]
   end
   subgraph S2["Isabelle2Rust/optimize/src"]
-    V["stage2/tree.rs<br/>生成类型、遍历、符号表"] --> X["package.rs<br/>模块、导入、类型与函数索引"]
-    X --> Y["resolve.rs<br/>作用域、绑定、类型与函数体事实"]
+    V["transform + frontend/symbols.rs<br/>生成类型、遍历、符号表"] --> X["frontend/package.rs + analysis/index.rs<br/>模块、导入、类型与函数索引"]
+    X --> Y["analysis/resolve.rs + types.rs + facts.rs<br/>作用域、绑定、类型与函数体事实"]
     Y --> C["copy.rs"]
-    Y --> L["ownership.rs"]
+    Y --> L["passes/mutation.rs + last_use.rs"]
     Y --> B["borrow.rs"]
-    Y --> H["cleanup.rs"]
+    Y --> H["passes/cleanup"]
     V --> K["aliases.rs"]
     K --> H
-    C --> D["stage2/mod.rs<br/>片段、全包调度与报告"]
+    C --> D["pipeline/mod.rs<br/>全包调度与报告"]
     L --> D
     B --> D
     H --> D
@@ -70,18 +70,22 @@ flowchart LR
 
 ## 构建与使用
 
-以下命令从工作区根目录执行。首次构建先导出分文件 crate；更新前端理论后用同一目标刷新它。`make opt` 和 `make test` 在该依赖缺失时会生成它。
+以下命令从工作区根目录执行。前两条命令只需要 Isabelle2Rust 仓库、Rust 1.94.0、Cargo 依赖和 shasum。`oa-frontend` 校验已提交的快照。[重新导出说明](../rustlight/EXPORT.md) 记录了源版本。下面的示例输入来自 RustLightOA，也可以换成 Stage 1 的输出目录。
 
 ```sh
-make -C Isabelle2Rust oa-frontend ISABELLE=/Applications/Isabelle2025.app/bin/isabelle
+make -C Isabelle2Rust oa-frontend
 cargo +1.94.0 build --release --locked --manifest-path Isabelle2Rust/optimize/Cargo.toml
 
 oa=Isabelle2Rust/optimize/target/release/cargo-opt
 pkg=RustLightOA/tests/fixtures/integrated_tree
+"$oa" "$pkg" --roundtrip --out-dir /tmp/oa-roundtrip
+cargo +1.94.0 check --offline --manifest-path /tmp/oa-roundtrip/Cargo.toml
 "$oa" "$pkg" --analysis-only --analysis-report /tmp/oa-before.json
 "$oa" "$pkg" --out-dir /tmp/oa-tree --analysis-report /tmp/oa-after.json
 cargo +1.94.0 check --offline --manifest-path /tmp/oa-tree/Cargo.toml
 ```
+
+`--roundtrip` 和库入口 `stage2::roundtrip` 跳过索引、分析和全部改写。每个解析成功的片段由 Printer 输出，再送回 Parser 检查能否读入。未解析片段按原位置拼回。该检查不比较 AST 相等性。上面的 Cargo 命令负责检查拼好的包。`--roundtrip` 可配合 `--analysis-report` 查看覆盖率，与分析模式及优化开关互斥。
 
 分析模式列出输入函数的绑定、调用和 clone 决定，不写输出包。优化模式的 `functions` 描述输入，`last_use` 记录 Mut 之后的实际决定。`clones_removed` 统计该遍历删除的 clone；Borrow 后续可能为取得拥有值而引入或移除 clone，最终代码的净变化需从输出测量。每个文件另有 `parsed_fragments` 和 `original_fragments`，优化模式还列出保留项的首行。
 
