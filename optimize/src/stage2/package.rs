@@ -8,15 +8,15 @@ pub fn items_at(
     symbols: &Symbols,
     f: &mut impl FnMut(&str, &mut List<Item>),
 ) {
-    f(module, items);
+    // Inner lint attributes wrap a whole scope. Keep inserted items inside it.
+    if !matches!(items.clone().pop(), Some(Item::IModuleLints(..))) {
+        f(module, items);
+    }
     each(items, |item| {
-        #[cfg(rl_item_attrs)]
+        let mut item = item;
+        while let Item::IAttributed(_, inner) = item { item=inner.as_mut(); }
         let nested = match item {
-            Item::IMod(_, _, name, body) => Some((name, body)),
-            _ => None,
-        };
-        #[cfg(not(rl_item_attrs))]
-        let nested = match item {
+            Item::IModuleLints(_,inner) => {items_at(inner,module,symbols,f); None}
             Item::IMod(_, name, body) => Some((name, body)),
             _ => None,
         };
@@ -94,6 +94,8 @@ impl Index {
         });
         scopes(mods, s, |m, items| {
             for item in vec(items.clone()) {
+                let mut item = item;
+                while let Item::IAttributed(_, inner) = item { item = *inner; }
                 match item {
                     Item::IFn(FnDecl::FnDecl(_, _, sig, _)) => {
                         let FnSig::FnSig(n, ..) = sig;
@@ -103,25 +105,12 @@ impl Index {
                     Item::IStruct(a, _, n, g, _, fs) => {
                         index.adt(m, n, g, a, vec![(n, fs)], None, s)
                     }
-                    #[cfg(rl_item_attrs)]
-                    Item::IAlias(_, _, n, g, _, ty) => {
-                        index.adt(m, n, g, List::nil(), Vec::new(), Some(ty), s)
-                    }
-                    #[cfg(not(rl_item_attrs))]
                     Item::IAlias(_, n, g, _, ty) => {
                         index.adt(m, n, g, List::nil(), Vec::new(), Some(ty), s)
                     }
-                    #[cfg(rl_item_attrs)]
-                    Item::IConst(_, _, n, _, _) => {
-                        index.constants.insert(qname(m, s.name(n)));
-                    }
-                    #[cfg(not(rl_item_attrs))]
                     Item::IConst(_, n, _, _) => {
                         index.constants.insert(qname(m, s.name(n)));
                     }
-                    #[cfg(rl_item_attrs)]
-                    Item::IUse(_, _, u) => index.import(m, s, vec![], u),
-                    #[cfg(not(rl_item_attrs))]
                     Item::IUse(_, u) => index.import(m, s, vec![], u),
                     _ => (),
                 }
@@ -257,7 +246,6 @@ impl Index {
                 .is_some_and(|imports| imports.contains_key(name))
             && !self.globs.contains_key(module)
     }
-    #[cfg(any(rl_owned_path, rl_container_path))]
     pub fn imports_standard_type(&self, module: &str, name: &str, path: &str) -> bool {
         !self.modules.contains("crate::std")
             && self
@@ -359,7 +347,6 @@ pub fn type_children(t: &mut Ty, mut f: impl FnMut(&mut Ty)) {
         | Ty::TyArray(x, _)
         | Ty::TyRef(_, _, x)
         | Ty::TyPhantom(x) => f(x),
-        #[cfg(rl_container_path)]
         Ty::TyContainer(_, _, x) => f(x),
         Ty::TyTuple(xs) | Ty::TyAdt(_, xs) => each(xs, f),
         Ty::TyDynFn(xs, r) => {

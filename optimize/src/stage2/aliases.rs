@@ -82,9 +82,6 @@ impl Aliases<'_> {
             let id = self.symbols.intern(&name);
             self.known.insert(lookup, id);
             let params = list(names.into_iter().map(|n| Gparam::GPType(n, List::nil())).collect());
-            #[cfg(rl_item_attrs)]
-            let item = Item::IAlias(List::nil(), Vis::Pub, id, params, List::nil(), normalized);
-            #[cfg(not(rl_item_attrs))]
             let item = Item::IAlias(Vis::Pub, id, params, List::nil(), normalized);
             self.new.push(item);
             id
@@ -155,14 +152,6 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols) {
             }
         });
         if !a.new.is_empty() {
-            #[cfg(rl_item_attrs)]
-            {
-                let mut existing = take(items);
-                let prefix = existing.partition_point(|i| matches!(i, Item::IInnerAllow(_)));
-                existing.splice(prefix..prefix, a.new);
-                *items = list(existing);
-            }
-            #[cfg(not(rl_item_attrs))]
             {
             a.new.extend(take(items));
             *items = list(a.new);

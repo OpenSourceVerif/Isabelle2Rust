@@ -104,6 +104,24 @@ impl Visit for Resolver<'_> {
                     *node(e) = Ekind::EVar(Ident::Local(*n, id));
                 }
             }
+            Ekind::EIfLet(p, x, yes, no) => {
+                self.expr(x);
+                let outer = self.vars.clone();
+                self.pattern(p);
+                self.block(yes);
+                self.vars = outer;
+                if let Opt::Some(x) = no.as_mut() { self.expr(x); }
+            }
+            Ekind::EIfLetChain(clauses, yes, no) => {
+                let outer = self.vars.clone();
+                each(clauses, |(p, x)| {
+                    self.expr(x);
+                    if let Opt::Some(p) = p { self.pattern(p); }
+                });
+                self.block(yes);
+                self.vars = outer;
+                if let Opt::Some(x) = no.as_mut() { self.expr(x); }
+            }
             Ekind::EClosure(_, args, _, body) => {
                 let saved = self.vars.clone();
                 each(args, |(p, _)| self.pattern(p));
@@ -293,7 +311,6 @@ impl Context<'_> {
     }
     pub fn canonical(&self, t: &Ty) -> Ty {
         let mut t = t.clone();
-        #[cfg(rl_container_path)]
         if let Ty::TyContainer(path, kind, arg) = t {
             use rustlight::RL_Types::ContainerKind;
             let ids = vec(path);
@@ -397,7 +414,6 @@ impl Context<'_> {
     }
 }
 pub type Types = BTreeMap<u64, Ty>;
-#[cfg(rl_owned_path)]
 pub(super) fn allocation_is_builtin(path: &Opt<List<u64>>, c: &Context) -> bool {
     let Opt::Some(path) = path else {
         return true;
@@ -407,7 +423,6 @@ pub(super) fn allocation_is_builtin(path: &Opt<List<u64>>, c: &Context) -> bool 
     standard_container_path(&ids, c)
 }
 
-#[cfg(any(rl_owned_path, rl_container_path))]
 fn standard_container_path(ids: &[u64], c: &Context) -> bool {
     let names: Vec<_> = ids.iter().map(|id| c.symbols.name(*id)).collect();
     match names.as_slice() {
@@ -453,7 +468,6 @@ pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
             Ty::TyBox(t) | Ty::TyRef(_, _, t) => Some(*t),
             _ => None,
         },
-        #[cfg(rl_path_ref)]
         EIdentity(_, tys, x) => vec(tys.clone())
             .first()
             .map(|t| c.canonical(t))
@@ -488,14 +502,8 @@ pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
             ))
         }
         ECast(_, t) => Some(c.canonical(t)),
-        #[cfg(rl_owned_path)]
         EBoxNew(p, x) if allocation_is_builtin(p, c) => Some(Ty::TyBox(Box::new(infer(x, types, c)?))),
-        #[cfg(rl_owned_path)]
         ERcNew(p, x) if allocation_is_builtin(p, c) => Some(Ty::TyRc(Box::new(infer(x, types, c)?))),
-        #[cfg(not(rl_owned_path))]
-        EBoxNew(x) => Some(Ty::TyBox(Box::new(infer(x, types, c)?))),
-        #[cfg(not(rl_owned_path))]
-        ERcNew(x) => Some(Ty::TyRc(Box::new(infer(x, types, c)?))),
         ETuple(xs) => Some(Ty::TyTuple(Box::new(list(
             vec(*xs.clone())
                 .iter()
@@ -625,7 +633,7 @@ pub fn pattern_types(p: &Pat, ty: &Ty, types: &mut Types, c: &Context) {
             let ft = |t: &Ty| bind(&subst(&dc.canonical(t), &sub));
             match p {
                 Pat::PCtor(_, args) => {
-                    let Some(ps) = args.subpatterns() else { return };
+                    let Opt::Some(ps) = args.as_ref() else { return };
                     for (p, t) in vec(ps.clone()).iter().zip(field_types(fields)) {
                         pattern_types(p, &ft(&t), types, c);
                     }
@@ -767,6 +775,18 @@ impl BodyFacts {
                     }
                     Ekind::EMethod(x, n, _, _, _) if *n != 0 => {
                         self.facts.protected.extend(uses(x))
+                    }
+                    Ekind::EIfLet(p,x,_,_) => {
+                        if let Some(t) = infer(x, &self.facts.types, self.c) {
+                            pattern_types(p, &t, &mut self.facts.types, self.c);
+                        }
+                    }
+                    Ekind::EIfLetChain(cs,_,_) => {
+                        for (p, x) in vec(*cs.clone()) {
+                            if let (Opt::Some(p), Some(t)) = (p, infer(&x, &self.facts.types, self.c)) {
+                                pattern_types(&p, &t, &mut self.facts.types, self.c);
+                            }
+                        }
                     }
                     Ekind::EMatch(x, arms) => {
                         if let Some(t) = infer(x, &self.facts.types, self.c) {

@@ -28,7 +28,7 @@ fn covers(patterns: &[Pat], ty: &Ty, c: &Context) -> bool {
             (Pat::PLit(Lit::LBool(a)), Tag::Bool(b)) if a == b => vec![vec![]],
             (Pat::PTuple(xs), Tag::Tuple) => vec![vec(*xs.clone())],
             (Pat::PCtor(path, xs), Tag::Variant(n, _)) if written(path).last() == Some(n) => {
-                vec![xs.subpatterns().cloned().map(vec).unwrap_or_default()]
+                vec![match xs.as_ref() { Opt::Some(ps) => vec(ps.clone()), Opt::None => Vec::new() }]
             }
             (Pat::PRawIdent(s), Tag::Variant(n, _))
                 if n == s
@@ -183,7 +183,7 @@ impl Visit for Match<'_, '_> {
         let mut xs = take(arms);
         if let Some(Arm::Arm(Pat::PWild, g, y)) = xs.last() {
             if unguarded(g)
-                && matches!(kind(y),Ekind::EPanic(Opt::Some(bytes)) if vec(bytes.clone())==b"non-exhaustive match")
+                && matches!(kind(y),Ekind::EPanic(Opt::Some(MacroStringLiteral::MacroStringLiteral(_, bytes))) if vec(bytes.clone())==b"non-exhaustive match")
             {
                 let ps: Vec<_> = xs[..xs.len() - 1]
                     .iter()
@@ -326,10 +326,7 @@ fn fold_capture(ss: &mut Vec<Stmt>, tail: &mut Opt<Expr>, context: &Context<'_>)
     fn captures<'a>(e: &'a mut Expr, context: &Context<'_>) -> Option<(&'a mut List<(Pat, Opt<Ty>)>, &'a mut Expr)> {
         match node(e) {
             Ekind::ECast(x, _) => captures(x, context),
-            #[cfg(rl_owned_path)]
             Ekind::ERcNew(path, x) if allocation_is_builtin(path, context) => captures(x, context),
-            #[cfg(not(rl_owned_path))]
-            Ekind::ERcNew(x) => captures(x, context),
             Ekind::EClosure(true, args, _, body) => Some((args, body)),
             _ => None,
         }
@@ -373,6 +370,7 @@ fn fold_capture(ss: &mut Vec<Stmt>, tail: &mut Opt<Expr>, context: &Context<'_>)
             }
         }
         impl Visit for Fold<'_> {
+            fn condition_pattern(&mut self, p: &mut Pat) { self.pat(p); }
             fn expr(&mut self, e: &mut Expr) {
                 if local(e) == Some(self.alias) {
                     *e = self.source.clone();

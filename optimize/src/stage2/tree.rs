@@ -9,30 +9,12 @@ pub use rustlight::{
 };
 pub use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(rl_path_ref)]
 pub use rustlight::RL_Ident::PathRef as AstPath;
-#[cfg(not(rl_path_ref))]
-pub type AstPath = List<u64>;
-pub fn written(p: &AstPath) -> Vec<u64> {
-    #[cfg(rl_path_ref)]
-    {
-        let AstPath::PathRef(written, _) = p;
-        vec(written.clone())
-    }
-    #[cfg(not(rl_path_ref))]
-    {
-        vec(p.clone())
-    }
+pub fn written(AstPath::PathRef(ids,_): &AstPath) -> Vec<u64> {
+    vec(ids.clone())
 }
 pub fn ast_path(ids: Vec<u64>) -> AstPath {
-    #[cfg(rl_path_ref)]
-    {
-        AstPath::PathRef(list(ids), Opt::None)
-    }
-    #[cfg(not(rl_path_ref))]
-    {
-        list(ids)
-    }
+    AstPath::PathRef(list(ids), Opt::None)
 }
 pub fn vec<T: Clone>(mut xs: List<T>) -> Vec<T> {
     let mut result = Vec::new();
@@ -83,10 +65,7 @@ pub fn path(e: &Expr) -> Option<Vec<u64>> {
     match kind(e) {
         Ekind::EVar(Ident::Raw(s)) => Some(vec![*s]),
         Ekind::EPath(p, _) => Some(written(p)),
-        #[cfg(rl_path_ref)]
         Ekind::EVar(Ident::Global(_, p)) => Some(vec(p.clone())),
-        #[cfg(not(rl_path_ref))]
-        Ekind::EVar(Ident::Global(p)) => Some(vec(p.clone())),
         _ => None,
     }
 }
@@ -123,6 +102,8 @@ pub trait Visit {
         let FnDecl::FnDecl(_, _, _, b) = f;
         self.block(b);
     }
+    // A condition binds its pattern only after the scrutinee is visited.
+    fn condition_pattern(&mut self, _: &mut Pat) {}
     fn arm(&mut self, a: &mut Arm) {
         let Arm::Arm(_, guard, body) = a;
         if let Opt::Some(e) = guard.as_mut() {
@@ -155,22 +136,17 @@ pub fn expressions<V: Visit + ?Sized>(v: &mut V, e: &mut Expr) {
             each(xs, |x| v.expr(x))
         }
         EStruct(_, _, fields) => each(fields, |(_, x)| v.expr(x)),
-        #[cfg(rl_path_ref)]
         EIdentity(_, _, x) => v.expr(x),
         EField(x, _)
         | EUnOp(_, x)
         | ECast(x, _)
         | EBorrow(_, x)
         | EClosure(_, _, _, x) => v.expr(x),
-        #[cfg(rl_owned_path)]
         EBoxNew(_, x) | ERcNew(_, x) => v.expr(x),
-        #[cfg(not(rl_owned_path))]
-        EBoxNew(x) | ERcNew(x) => v.expr(x),
         EIndex(a, b) | EBinOp(_, a, b) | EAssign(a, b) => {
             v.expr(a);
             v.expr(b);
         }
-        #[cfg(rl_assign_op)]
         EAssignOp(_, place, rhs) => {
             v.expr(place);
             v.expr(rhs);
@@ -180,6 +156,24 @@ pub fn expressions<V: Visit + ?Sized>(v: &mut V, e: &mut Expr) {
             each(xs, |x| v.expr(x));
         }
         EBlock(b) | ELoop(b) => v.block(b),
+        EWhile(c, b) => {
+            v.expr(c);
+            v.block(b);
+        }
+        EIfLet(p, x, b, no) => {
+            v.expr(x);
+            v.condition_pattern(p);
+            v.block(b);
+            if let Opt::Some(x) = no.as_mut() { v.expr(x); }
+        }
+        EIfLetChain(clauses, b, no) => {
+            each(clauses, |(p, x)| {
+                v.expr(x);
+                if let Opt::Some(p) = p { v.condition_pattern(p); }
+            });
+            v.block(b);
+            if let Opt::Some(x) = no.as_mut() { v.expr(x); }
+        }
         EIf(c, b, no) => {
             v.expr(c);
             v.block(b);
@@ -213,43 +207,13 @@ pub fn uses(e: &Expr) -> BTreeSet<u64> {
     });
     ids
 }
-/// Constructor arguments in current and older RustLight exports.
-pub trait CtorArgs {
-    fn subpatterns(&self) -> Option<&List<Pat>>;
-    fn subpatterns_mut(&mut self) -> Option<&mut List<Pat>>;
-}
-
-impl CtorArgs for Opt<List<Pat>> {
-    fn subpatterns(&self) -> Option<&List<Pat>> {
-        match self {
-            Opt::None => None,
-            Opt::Some(xs) => Some(xs),
-        }
-    }
-    fn subpatterns_mut(&mut self) -> Option<&mut List<Pat>> {
-        match self {
-            Opt::None => None,
-            Opt::Some(xs) => Some(xs),
-        }
-    }
-}
-
-impl CtorArgs for List<Pat> {
-    fn subpatterns(&self) -> Option<&List<Pat>> {
-        Some(self)
-    }
-    fn subpatterns_mut(&mut self) -> Option<&mut List<Pat>> {
-        Some(self)
-    }
-}
-
 pub fn pat_each(p: &mut Pat, f: &mut impl FnMut(&mut Pat)) {
     f(p);
     match p {
         Pat::PAt(_, _, x) | Pat::PRef(_, x) => pat_each(x, f),
         Pat::PTuple(xs) | Pat::POr(xs) => each(xs, |v| pat_each(v, f)),
         Pat::PCtor(_, args) => {
-            if let Some(xs) = args.subpatterns_mut() {
+            if let Opt::Some(xs) = args.as_mut() {
                 each(xs, |v| pat_each(v, f));
             }
         }

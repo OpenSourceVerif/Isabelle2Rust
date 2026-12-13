@@ -140,12 +140,45 @@ impl Liveness<'_, '_> {
                 }
                 self.expr(rhs, live, allow);
             }
-            #[cfg(rl_assign_op)]
             EAssignOp(_, place, rhs) => {
                 self.expr(place, live, false);
                 self.expr(rhs, live, allow);
             }
             EBlock(b) => self.block(b, live, allow),
+            EWhile(cond, body) => {
+                // A continue or back edge may read both condition and body again.
+                let mut repeated = uses(cond);
+                repeated.extend(uses(&tree(EBlock(body.clone()))));
+                let mut iteration = live.clone();
+                iteration.extend(&repeated);
+                self.block(body, &mut iteration, false);
+                self.expr(cond, &mut iteration, false);
+                live.extend(repeated);
+                live.extend(iteration);
+            }
+            EIfLet(p, x, yes, no) => {
+                let mut failure = live.clone();
+                if let Opt::Some(other) = no.as_mut() { self.expr(other, &mut failure, allow); }
+                self.block(yes, live, allow);
+                for id in ids(p) { live.remove(&id); }
+                live.extend(failure);
+                self.expr(x, live, allow);
+            }
+            EIfLetChain(clauses, yes, no) => {
+                let mut failure = live.clone();
+                if let Opt::Some(other) = no.as_mut() { self.expr(other, &mut failure, allow); }
+                self.block(yes, live, allow);
+                let mut entries = take(clauses);
+                for (p, x) in entries.iter_mut().rev() {
+                    if let Opt::Some(p) = p {
+                        for id in ids(p) { live.remove(&id); }
+                    }
+                    // Every clause can short circuit to the same else block.
+                    live.extend(&failure);
+                    self.expr(x, live, allow);
+                }
+                **clauses = list(entries);
+            }
             EIf(cond, yes, no) => {
                 let mut other = live.clone();
                 self.block(yes, live, allow);
@@ -200,15 +233,11 @@ impl Liveness<'_, '_> {
                 }
                 **fs = list(fs_vec);
             }
-            #[cfg(rl_path_ref)]
             EIdentity(_, _, x) => self.expr(x, live, allow),
             EField(x, _) | EUnOp(_, x) | ECast(x, _) | EBorrow(_, x) => {
                 self.expr(x, live, allow)
             }
-            #[cfg(rl_owned_path)]
             EBoxNew(_, x) | ERcNew(_, x) => self.expr(x, live, allow),
-            #[cfg(not(rl_owned_path))]
-            EBoxNew(x) | ERcNew(x) => self.expr(x, live, allow),
             EIndex(a, b)
             | EBinOp(Bop::OpEq | Bop::OpNe | Bop::OpLt | Bop::OpLe | Bop::OpGt | Bop::OpGe, a, b) =>
             {
@@ -312,6 +341,7 @@ impl Visit for Mutation<'_, '_> {
             }
         }
         impl Visit for BoundNames<'_> {
+            fn condition_pattern(&mut self, p: &mut Pat) { self.note(p); }
             fn block(&mut self, b: &mut Blk) {
                 let Blk::Body(ss, _) = b;
                 each(ss, |s| {

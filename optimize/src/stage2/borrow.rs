@@ -276,13 +276,11 @@ impl Rewrite<'_, '_> {
             EBorrow(Mut::Mut, x) | EAssign(x, _) if !uses(x).is_disjoint(&self.shared) => {
                 self.safe = false
             }
-            #[cfg(rl_path_ref)]
             EIdentity(_, _, x) => self.adapt(x, need),
             EAssign(place, rhs) => {
                 self.adapt(rhs, Need::Consume);
                 self.adapt(place, Need::Inspect);
             }
-            #[cfg(rl_assign_op)]
             EAssignOp(_, place, rhs) => {
                 if !uses(place).is_disjoint(&self.shared) {
                     self.safe = false;
@@ -310,6 +308,25 @@ impl Rewrite<'_, '_> {
                 each(xs, |x| self.adapt(x, Need::Consume))
             }
             EStruct(_, _, fs) => each(fs, |(_, x)| self.adapt(x, Need::Consume)),
+            EWhile(x, b) => {
+                self.adapt(x, Need::Value);
+                self.block(b, Need::Value);
+            }
+            EIfLet(_, x, b, n) => {
+                // Changing a matched place into a reference can change binding modes.
+                if !uses(x).is_disjoint(&self.shared) { self.safe = false; }
+                self.adapt(x, Need::Value);
+                self.block(b, need);
+                if let Opt::Some(other) = n.as_mut() { self.adapt(other,need); }
+            }
+            EIfLetChain(cs, b, n) => {
+                each(cs, |(p, x)| {
+                    if matches!(p, Opt::Some(_)) && !uses(x).is_disjoint(&self.shared) { self.safe = false; }
+                    self.adapt(x, Need::Value);
+                });
+                self.block(b, need);
+                if let Opt::Some(other) = n.as_mut() { self.adapt(other,need); }
+            }
             EIf(x, b, n) => {
                 self.adapt(x, Need::Value);
                 self.block(b, need);
@@ -319,10 +336,7 @@ impl Rewrite<'_, '_> {
             }
             EBlock(b) => self.block(b, need),
             ELoop(b) => self.block(b, Need::Value),
-            #[cfg(rl_owned_path)]
             EBoxNew(_, x) | ERcNew(_, x) => self.adapt(x, Need::Consume),
-            #[cfg(not(rl_owned_path))]
-            EBoxNew(x) | ERcNew(x) => self.adapt(x, Need::Consume),
             EUnOp(Uop::OpDeref, x) if local(x).is_some_and(|i| self.shared.contains(&i)) => {
                 let id = local(x).unwrap();
                 if let Some(Ty::TyBox(inner)) = self.facts.types.get(&id) {
@@ -410,10 +424,7 @@ impl Rewrite<'_, '_> {
                         }
                         let local_closure = match kind(e) {
                             Ekind::EClosure(..) => true,
-                            #[cfg(rl_owned_path)]
                             Ekind::ERcNew(path, _) => allocation_is_builtin(path, self.c),
-                            #[cfg(not(rl_owned_path))]
-                            Ekind::ERcNew(_) => true,
                             _ => false,
                         };
                         if self.called_only.contains(id) && local_closure {
