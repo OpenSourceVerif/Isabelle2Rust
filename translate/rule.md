@@ -572,7 +572,7 @@ $$
 | 其他已映射头，含被重新映射的 Pair 和 If | 下面的注册语法规则 |
 | 无映射 | A、D、P 的一般规则 |
 
-基线用带不同槽名的样例调用当前语法并去空白，分别识别 `(First,Second)`、`(first,second)` 和 `ifcond{yes}else{no}`。探测失败表示没有该原生特例，用户中断须传播。仅加载 `Rust_Target` 时允许生成 `Prod::Pair` 和普通 `Bool`。不得只凭 HOL 名称启用快路。
+基线用带不同槽名的样例调用当前语法并去空白，分别识别 `(First,Second)`、`(first,second)` 和 `ifcond{yes}else{no}`。探测失败表示没有该原生特例，用户中断须传播。未配置原生积或布尔映射时，允许生成 `Prod::Pair` 和普通 `Bool`。不得只凭 HOL 名称启用快路。
 
 设注册语法消耗 $w$ 个前缀参数，总定义域长度 $n$，已给 $m$ 个。$P_w$ 是按槽位翻译的前缀。
 
@@ -609,7 +609,7 @@ $$
 
 - `literals_rust` 的默认数值构造对 $n\ge0$ 取最短大端字节列 $b_1,\ldots,b_k$，满足 $n=\sum_i b_i\,256^{k-i}$，零用 `[0]`。生成 `num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, &[…])`。负数在正值构造外取负。具体数字配置可改写运算与类型。
 - 字符串转义引号和反斜杠。基线把非可打印 ASCII 字节的序号以 `Int.toString` 放入 `\u{…}`，有十进制数字与 Rust 十六进制转义解释不一致的风险。涉及此处时用实测字节判定并单列修复。列表和 cons 的默认回调配置分别是 `enum ";" "[" "]"` 和 `(6,"::")`，不能据此把所有 HOL 列表当作原生数组。
-- `Rust_Base_Setup` 选择 bool、布尔运算、条件、积并重定向部分模块。`Rust_BigInt_Setup` 共享 BigInt，`Rust_Source_BigInt_Setup` 给 nat、int、integer 各自的 Rust 类型，`Rust_Source_Integer_BigInt_Setup` 允许独立配置 nat。`Rust_Checked128_Setup` 使用 u128/i128，`Rust_Dashu_Setup` 使用 UBig/IBig。WordU128 等扩展由理论选择。后端不猜测数值配置，也不内置其运算表。
+- [Rust_Base_Setup.thy](Rust_Base_Setup.thy) 统一注册布尔、条件、积、`Code.abort` 和数值映射。`nat`、`int`、`integer` 分别使用 `Rust_Source_BigInt` 中的 `Nat`、`Int`、`Integer`。`Nat` 与 `Integer` 包装 `BigInt`，`Int` 再包装 `Integer`，使 `int_of_integer` 在构造和模式中都可用。三者具有独立的实例身份。自然数转换和减法在零处截断，有符号减法保留负值。后端从当前语法取得这些映射。
 
 **核查**　`code_target.ML` L399–450，旧后端 L470–485、L1768–1841、L2633–2801、L4730–4756、L5860–5916。见 `Raw_Tuple_If_Test`、`Registered_Result_Test`、`Abort_Protocol_Test`、`Abort_Native_Operand_Test`。
 
@@ -661,7 +661,7 @@ $$
 | `src/M.rs` | 顶层模块一个文件，子模块为内联 `pub mod`。原始代码模块独立写出，首行 `// @isabelle2rust:raw_code_module` |
 | 空模块 | 预留顶层模块名未产生正文文件时补占位文件，不能与已有文件重名 |
 
-每模块按使用情况加入 `std::rc::Rc`、`std::marker::PhantomData`。含 BigInt 的正文引入 `num_bigint::*` 和 `num_traits::sign::Signed as _`。扫描范围须涵盖映射和原始模块。基线用生成源和原始源中 `num_bigint`、`num_traits`、`dashu_int` 的出现决定依赖。前者要求 `num-bigint = "0.4.6"` 和 `num-traits = "0.2.19"`，仅第二者要求后者。第三者独立增加 `dashu-int = { version = "=0.6.2", default-features = false, features = ["std"] }`。内部非空依赖覆盖值优先，公开 serializer 只接受默认参数。输出为 `Code_Target.Hierarchy` 及 `try (deresolver [])`。
+每模块按使用情况加入 `std::rc::Rc`、`std::marker::PhantomData`。含 BigInt 的正文引入 `num_bigint::*` 和 `num_traits::sign::Signed as _`。扫描范围须涵盖映射和原始模块。生成源或原始源出现 `num_bigint` 时加入 `num-bigint = "0.4.6"` 和 `num-traits = "0.2.19"`。仅出现 `num_traits` 时只加入后者。内部非空依赖覆盖值优先，公开 serializer 只接受默认参数。输出为 `Code_Target.Hierarchy` 及 `try (deresolver [])`。
 
 **核查**　L47–72、L4684–4727、L4772–5074、L5936–6080、L6173–6323。见 `Mapped_Type_Import_Test`、`Identity_Import_Test`、`Runtime_Box_Name_Test`。
 

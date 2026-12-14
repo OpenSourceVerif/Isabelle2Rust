@@ -1,6 +1,6 @@
 # Rust 后端规范
 
-本规范补充 [翻译规则](rule.md)，以 [Isabelle2Rust 8a0722a9](https://github.com/OpenSourceVerif/Isabelle2Rust/tree/8a0722a91265fe9e8ba12a80850b773f1e51b565) 的 Stage 1 为兼容基线。给定相同的 Thingol 程序和目标配置，导出接口、求值行为和拒绝条件应保持一致。
+本规范补充 [翻译规则](rule.md)，以 [Isabelle2Rust 8a0722a9](https://github.com/OpenSourceVerif/Isabelle2Rust/tree/8a0722a91265fe9e8ba12a80850b773f1e51b565) 的 Stage 1 为兼容基线。本分支的配置范围限于 [Rust_Base_Setup.thy](Rust_Base_Setup.thy) 中的基础映射与按源类型包装的 BigInt。给定相同的 Thingol 程序和目标配置，导出接口、求值行为和拒绝条件应保持一致。
 
 ## 声明与局部翻译
 
@@ -24,4 +24,4 @@
 
 目标名为 `Rust`，使用 Isabelle2025 的导出与检查协议。目标检查使用 `ISABELLE_CARGO` 指定的 Cargo 和 Rust 1.94.0 稳定版，排除 `RUSTC_BOOTSTRAP` 的影响。公开路径、泛型次序、约束、Cargo 依赖和 Stage 2 识别的 `raw_code_module`、`compound_where` 标记保持兼容。
 
-翻译失败须保留原始异常和可用的符号定位。仅在规则明定处生成运行时 `panic!`。`AFP_RUST_QUIET=1` 关闭 Thingol 追踪，不改变翻译结果。诊断本身的失败不得中止成功导出或覆盖原始错误，用户中断始终向上传播。
+翻译失败须保留原始异常和可用的符号定位。仅在规则明定处生成运行时 `panic!`。诊断本身的失败不得中止成功导出或覆盖原始错误，用户中断始终向上传播。
