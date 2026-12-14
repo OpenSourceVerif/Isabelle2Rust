@@ -44,7 +44,7 @@ $$
 
 ### G2　Rust 目标子集
 
-下面是具体语法的模式。引号标记终结符，`{…}` 表重复，`[…]` 表可选，`Types`、`Exprs` 等复数名表有序逗号列，`Traits` 与 `Bounds` 内用 `+` 分隔各项。空泛型列、空约束、无参 variant 的括号省略。`Name` 是已分配的标识符，`Path` 已选定短名、`crate::` 路径或绝对路径。受注册映射控制的语法以 `ext` 表示，其边界见 M。完整的可构造节点见 [code_rust.ML](code_rust.ML) 的 `RUST_IR`。
+下列语法描述生成的 Rust 文本。引号标记终结符，`{…}` 表重复，`[…]` 表可选，`Types`、`Exprs` 等复数名表有序逗号列，`Traits` 与 `Bounds` 内用 `+` 分隔各项。空泛型列、空约束、无参 variant 的括号省略。`Name` 是已分配的标识符，`Path` 已选定短名、`crate::` 路径或绝对路径。受注册映射控制的语法以 `ext` 表示，其边界见 M。[code_rust.ML](code_rust.ML) 中的中间表示仅覆盖声明、类型表示与局部调用选择。
 
 ```ebnf
 Crate    ::= "Cargo.toml" Manifest "src/lib.rs" Modules { File }
@@ -84,7 +84,7 @@ Expr     ::= Name | Literal | "(" Exprs ")" | Block | Expr "as" Ty
 Binder   ::= Pat ":" Ty
 ```
 
-`Box<T>`、`PhantomData<T>` 是 `Named`，`Box::new(e)` 是 `BoxNew`。明确类型的 `identity::<T>(e)` 是 `Call`。`Invoke` 每层对应一次解引用调用。`Method` 保存接收者、可选 trait 及方法名。`Closure` 自带 `Rc::new(move …)`，显式强制转换用 `Cast`。外层 `Function` 公开，impl 方法与局部函数不加 `pub`。`let mut`、赋值和循环仅供协议代码等受控场合使用。原生映射和手写模块可以超出这套核心语法。
+公式中大写名称是 Rust 语法的简记。`BoxNew(e)` 表示 `Box::new(e)`，`Clone(x)` 表示 `x.clone()`。`Call`、`Method`、`Invoke` 分别表示具名调用、关联方法调用和 `(*e)(…)`。`Closure` 表示 `Rc::new(move …)`，`Cast` 表示 `as` 转换。顶层 `Function` 公开，impl 方法与局部函数不加 `pub`。`let mut`、赋值和循环仅供协议代码等受控场合使用。原生映射和手写模块可以超出这套核心语法。
 
 ### G3　判断及依赖
 
@@ -99,7 +99,7 @@ $$
 \end{aligned}
 $$
 
-$\Sigma$ 是一次导出的全局事实。$\widehat f$ 表示分配给源符号 $f$ 的目标名，$\bar e_{i:j}$ 表示两端均包含的子列，$i>j$ 时为空。$\Gamma$ 给出局部 Rust 名、HOL 类型和已有表示。上推判断求值的生产者表示，下传判断按消费方期望构造 Rust 项。模式判断同时给出目标模式、进入该臂后的绑定语句和新环境。声明可产生零到多个 item。源项本身、定理、字典和分析表在最后一个构造步骤结束时全部退出。排版不能改变这些判断。
+$\Sigma$ 是一次导出的全局事实。$\widehat f$ 表示分配给源符号 $f$ 的目标名，$\bar e_{i:j}$ 表示两端均包含的子列，$i>j$ 时为空。$\Gamma$ 给出局部 Rust 名、HOL 类型和已有表示。上推判断求值的生产者表示，下传判断按消费方期望构造 Rust 项。模式判断同时给出目标模式、进入该臂后的绑定语句和新环境。声明可产生零到多个 item。这些判断可在递归处理 Thingol 项时直接生成 Pretty 文档。换行与缩进不影响判断结果。
 
 局部项的类型恢复只使用已有类型信息。记 $U(t)$ 为在当前环境恢复的 HOL 类型，$\bot$ 为未知。$a\triangleright b$ 优先取已知的 $a$，否则取 $b$。
 
@@ -538,7 +538,7 @@ $$
 \mathrm{coherent}(S)\iff\bigl|\{U(i)\mid i\in S\}\bigr|=1\quad(S\ne\varnothing)
 $$
 
-比较含签名、界、所有方法和补体。相同才共用一份 impl，不同报 `cannot merge distinct instances`。例如两个源类型都映射到 `bool`，一个操作返回 $x$，另一个返回 $\neg x$，不得挑第一个。规范比较在构造期进行，打印器不裁决。
+比较含签名、界、所有方法和补体。相同才共用一份 impl，不同报 `cannot merge distinct instances`。例如两个源类型都映射到 `bool`，一个操作返回 $x$，另一个返回 $\neg x$，不得挑第一个。是否合并由实例归属规则决定。比较可复用同一份方法输出逻辑，不依赖源模块的短名或排版宽度。
 
 1. 每个方法按有活动方程的实现、原生实现、已识别零元构造器、缺失补体的顺序填充。缺失者保留声明签名，体为 `panic!("unimplemented instance method: …")`。该兼容策略只容纳导出裁剪留下的空槽。测试若触发它，视为错误。
 2. 对已恢复 impl 的每个非空超类，扣除已提供的同键显式或构造器实例，余者补全。令 $D(S,r)$ 为在同一载体上要求超类 $S$ 的显式后代实例。合成实例在位置 $j$ 的界为 $\min_{\le}(\bigcap_{I\in D(S,r)}\uparrow V_{Ij})$，即先展开超类再取交，去掉已被更强界蕴含的约束。无后代可借用时按数据声明形参取空 sort。不能引入无关兄弟实例的额外界。
@@ -566,8 +566,8 @@ $$
 
 | 条件 | 构造 |
 |---|---|
-| `Product_Type.Pair` 恰有两参，且不再是程序构造器，类型和常量的活动语法都确认为原生积 | `Tuple`，模式为 `TuplePat`。两个分量分别继承 H2 计算的期望 |
-| `HOL.If` 恰有三参，且当前语法确认为原生条件 | `If`，条件在条件位置求值，两个分支继承外层期望 |
+| `Product_Type.Pair` 恰有两参，且不再是程序构造器，类型和常量的活动语法都确认为原生积 | 表达式和模式都写为 `(x, y)`。两个分量分别继承 H2 计算的期望 |
+| `HOL.If` 恰有三参，且当前语法确认为原生条件 | `if c { x } else { y }`，条件在条件位置求值，两个分支继承外层期望 |
 | `HOL.True / HOL.False` 在模式中有零元 plain 映射 | 保留所注册的字面模式 |
 | 其他已映射头，含被重新映射的 Pair 和 If | 下面的注册语法规则 |
 | 无映射 | A、D、P 的一般规则 |
@@ -627,6 +627,20 @@ $$
 
 函数和方法名按基线 snake_case 转换，类型、trait 和 variant 取 UpperCamelCase，函数名与类型名分配在各自上下文。局部绑定沿用源名后做 `Name.variant`。类型分配前占用 `Rc, PhantomData, Clone, Sized, Fn, BigInt`、大写泛型名及 marker 的 `T`。同时保留目标注册字、当前 includes 的名字和用得到的无前缀项。所有引用与声明共用分配结果。variant 和方法的后缀只用基名。
 
+基线中 `Rust` 目标注册的完整保留名如下。双引号中的空格属于名字本身。
+
+```text
+async await dyn gen Self abstract alignof and any as assert become
+begin box break case chan class const constraint continue crate default
+defer do done downto else end enum exception extern "extern crate" external
+fallthrough false final fn for fun func function functor go goto if "if let"
+impl import in include inherit initializer interface lazy let loop macro map
+match method mod module move mut mutable new object of offsetof open or
+override package priv private proc pub pure range rec ref return select self
+sig sizeof static struct super switch then to trait true try type typeof unsafe
+unsized use val var virtual when where while with yield failwith Z
+```
+
 ### O2　导入和显示路径
 
 从图依赖收集实际可发射的跨模块项。构造器依赖转父类型，类参数转 trait，已吸收的投影转 trait 和载体，保留的独立函数仍指向函数。排除被映射覆盖的声明和 case 组合子。再加入本模块确实请求的运行时路径，按末段 $b$ 分桶 $P_m(b)$。
@@ -653,4 +667,4 @@ $$
 
 ## 10　规则的精度
 
-上述规则定义成功路径的主要结构与已知拒绝条件。未逐项给出专有数值映射模板、名字冲突时的全部后缀、Pretty 的软换行策略、矩阵中消去列的所有优化以及共享节点的缓存布局。遇到这些分支，用同一配置的原程序输出和 [spec.md](spec.md) 的分层验收补足。F2、M4 所列历史行为属于待核实的兼容边界。这份规则不构成语义保持证明。
+上述规则定义成功路径的主要结构与已知拒绝条件。未逐项给出专有数值映射模板、名字冲突时的全部后缀、Pretty 的软换行策略、矩阵中消去列的所有优化以及共享节点的缓存布局。这些细节受 [spec.md](spec.md) 的兼容性约束。F2、M4 所列历史行为属于待核实的兼容边界。这份规则不构成语义保持证明。
