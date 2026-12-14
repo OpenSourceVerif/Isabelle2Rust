@@ -57,7 +57,7 @@ ISABELLE_TEST_SILENT   := "$(ISABELLE)" build -e -d $(TEST_ROOT_DIR) $(TEST_SESS
 export ISABELLE_CARGO
 unexport RUSTC_BOOTSTRAP
 
-WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SESSION) in ".." = Main +' '  description "$(TEST_THEORY) test session"' '  options [timeout = $(TEST_TIMEOUT)]' '  sessions' '    "HOL-Library"' $(foreach session,$(TEST_EXTRA_SESSIONS),'    "$(session)"') '  directories' '    "translate"' '    "$(TEST_DIR)"' '  theories [document = false]' '    "translate/Rust_Base_Setup"' '    "translate/Rust_Integer_BigInt_Layer"' '    "translate/Rust_BigInt_Setup"' '    "translate/Rust_Source_BigInt_Setup"' '    "translate/Rust_Dashu_Setup"' '    "translate/Rust_Checked128_Setup"' '    "translate/Rust_BigInt_WordU128_Setup"' '    "translate/Rust_Checked128_WordU128_Setup"' '    "$(TEST_DIR)/$(TEST_THEORY)"' '  export_files (in "$(TEST_DIR)/stage1/$(TEST_THEORY)") [2]' '    "*:**.rs"' '    "*:**.toml"' '    "*:**.ocaml"'; } > $(TEST_ROOT_FILE)
+WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SESSION) in ".." = Main +' '  description "$(TEST_THEORY) test session"' '  options [timeout = $(TEST_TIMEOUT)]' '  sessions' '    "HOL-Library"' $(foreach session,$(TEST_EXTRA_SESSIONS),'    "$(session)"') '  directories' '    "translate"' '    "$(TEST_DIR)"' '  theories [document = false]' '    "translate/Rust_Base_Setup"' '    "$(TEST_DIR)/$(TEST_THEORY)"' '  export_files (in "$(TEST_DIR)/stage1/$(TEST_THEORY)") [2]' '    "*:**.rs"' '    "*:**.toml"' '    "*:**.ocaml"'; } > $(TEST_ROOT_FILE)
 
 #### Code generation ####
 
@@ -383,26 +383,20 @@ hol-gcd:
 	CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$CARGO_TOML" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
 	env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) run --locked --manifest-path "$$CARGO_TOML"
 
-# Both stress theories use `export_code _ in Rust`.  The session exports the
-# generated crates into persistent stage1 directories, after which this target
-# compiles both stages with Cargo.  A clean build is required because an
-# up-to-date session would otherwise bypass both wildcard exports.
+# Rebuild the wildcard export even if the session heap is current.
 hol-stress:
 	@echo ">>> Building HOL stress export ($(HOL_STRESS_SESSION))..."
-	rm -rf $(HOL_DIR)/stage1/Generate $(HOL_DIR)/stage1/Generate_Binary_Nat
+	rm -rf $(HOL_DIR)/stage1/Generate
 	"$(ISABELLE)" build -c -v -e -d . $(HOL_STRESS_SESSION)
-	@for THEORY in Generate Generate_Binary_Nat; do \
-	  ROOT="$(HOL_DIR)/stage1/$$THEORY"; \
-	  MANIFEST=$$(find "$$ROOT" -mindepth 2 -maxdepth 2 -type f -name Cargo.toml -print | sort -V | tail -n 1); \
-	  if [ -z "$$MANIFEST" ]; then \
-	    echo "ERROR: no exported Cargo.toml under $$ROOT"; \
-	    exit 1; \
-	  fi; \
-	  CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$MANIFEST" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
-	  echo ">>> Cargo-checking HOL stress export: $$THEORY"; \
-	  env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked --manifest-path "$$MANIFEST" || exit 1; \
-	  $(MAKE) -s opt DIR="$(HOL_DIR)" Name="$$THEORY" || exit 1; \
-	done
+	@ROOT="$(HOL_DIR)/stage1/Generate"; \
+	MANIFEST=$$(find "$$ROOT" -mindepth 2 -maxdepth 2 -type f -name Cargo.toml -print | sort -V | tail -n 1); \
+	if [ -z "$$MANIFEST" ]; then \
+	  echo "ERROR: no exported Cargo.toml under $$ROOT"; \
+	  exit 1; \
+	fi; \
+	CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$MANIFEST" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
+	env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked --manifest-path "$$MANIFEST"
+	$(MAKE) -s opt DIR="$(HOL_DIR)" Name=Generate
 
 #### Evaluation ####
 

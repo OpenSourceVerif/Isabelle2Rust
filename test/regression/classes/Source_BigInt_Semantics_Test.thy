@@ -1,5 +1,5 @@
 theory Source_BigInt_Semantics_Test
-  imports Rust_Source_BigInt_Setup
+  imports Rust_Base_Setup
 begin
 
 text \<open>

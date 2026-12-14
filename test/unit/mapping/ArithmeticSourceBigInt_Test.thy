@@ -1,5 +1,5 @@
 theory ArithmeticSourceBigInt_Test
-  imports "Rust.Rust_Source_BigInt_Setup"
+  imports "Rust.Rust_Base_Setup"
 begin
 
 definition difference_is :: "'a::{minus,equal} \<Rightarrow> 'a \<Rightarrow> 'a \<Rightarrow> bool" where

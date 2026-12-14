@@ -181,7 +181,7 @@ make gen DIR=test/example Name=RBT_Test
 
 | Component | Implementation |
 | --- | --- |
-| Code Translation | Core translator: [`translate/code_rust.ML`](translate/code_rust.ML); code adaptations: [`translate/Rust_Base_Setup.thy`](translate/Rust_Base_Setup.thy), [`translate/Rust_BigInt_Setup.thy`](translate/Rust_BigInt_Setup.thy), and [`translate/Rust_Checked128_Setup.thy`](translate/Rust_Checked128_Setup.thy) |
+| Code Translation | [Rust backend signatures](translate/code_rust.ML) and [basic mappings with source-specific BigInt types](translate/Rust_Base_Setup.thy) |
 
 ## 6. Stage-2: Code Optimization
 
