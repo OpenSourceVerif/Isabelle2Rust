@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RUSTLIGHT_ROOT = REPO_ROOT.parent / "RustLightAST"
 
 STAGE1_ML = [REPO_ROOT / "translate" / "code_rust.ML"]
-STAGE1_THEORIES = [REPO_ROOT / "translate" / "Rust_Base_Setup.thy"]
+STAGE1_THEORIES = sorted((REPO_ROOT / "translate").glob("Rust_*.thy"))
 
 OPEN_CARTOUCHE = ("\\<open>", "‹")
 CLOSE_CARTOUCHE = ("\\<close>", "›")

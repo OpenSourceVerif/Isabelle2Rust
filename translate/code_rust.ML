@@ -1484,7 +1484,8 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
     val dependencies =
       if not (null dependencies_override) then dependencies_override
       else (if big then ["num-bigint = \"0.4.6\""] else []) @
-        (if big orelse uses "num_traits" then ["num-traits = \"0.2.19\""] else [])
+        (if big orelse uses "num_traits" then ["num-traits = \"0.2.19\""] else []) @
+        (if uses "dashu_int" then ["dashu-int = \"0.4\""] else [])
     val manifest = lines (map str (["[package]", "name = \"isabelle_exported\"",
       "version = \"0.1.0\"", "edition = \"2024\"", "", "[lints.rust]",
       "unused = \"allow\"", "nonstandard_style = \"allow\"",
