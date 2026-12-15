@@ -139,8 +139,9 @@ def cache_key(adapter: Adapter) -> dict[str, str]:
         "export_root": str(EXPORT_ROOT.resolve()),
         "rust_toolchain": RUST_TOOLCHAIN,
         "runner": sha256(Path(__file__)),
-        "generated_module": sha256(adapter.source_module),
-        "generated_word_runtime": sha256(adapter.source / "src" / "Rust_Word.rs"),
+        **{p.name: sha256(p) for p in (adapter.source / "src").glob("*.rs")},
+        "manifest": sha256(adapter.source / "Cargo.toml"),
+        "lock": sha256(ROOT / "scripts" / "isabelle-validation.Cargo.lock"),
         "main": sha256(adapter.main),
     }
     if adapter.observation is not None:
@@ -158,15 +159,13 @@ def rustflags(adapter: Adapter) -> str:
 
 
 def ensure_dependency(text: str, name: str, specification: str) -> str:
-    """Add harness-only dependencies before the generated lint table."""
+    """Add harness-only dependencies to the generated dependencies table."""
 
     pattern = rf"(?m)^{re.escape(name)}\s*=.*$"
     replacement = f"{name} = {specification}"
     if re.search(pattern, text):
         return re.sub(pattern, replacement, text)
-    if "[lints.rust]" in text:
-        return text.replace("[lints.rust]", replacement + "\n\n[lints.rust]", 1)
-    return text.rstrip() + "\n" + replacement + "\n"
+    return text.replace("[dependencies]", "[dependencies]\n" + replacement, 1)
 
 
 def cache_valid(adapter: Adapter, key: dict[str, str]) -> bool:

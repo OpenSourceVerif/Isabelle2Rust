@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := open
 
-.PHONY: open open_test build build_silent _build _build_silent code gen opt test \
+.PHONY: open open_test build build_silent _build _build_silent code gen opt test mapping-tests \
         hol-gcd hol-stress loc kloc rq1-timings \
         rq3-clippy rq3-sbpf rq3-x64 \
         macro_sbpf micro_sbpf micro_sbpf_gen \
@@ -16,7 +16,8 @@ TEST_ROOT_DIR   := test-root
 TEST_ROOT_FILE  := $(TEST_ROOT_DIR)/ROOT
 TEST_TIMEOUT    ?= 300
 # Each isolated test session loads only the AFP sessions its theory imports.
-TEST_EXTRA_SESSIONS ?= Word_Lib $(AFP_TEST_SESSIONS)
+TEST_PARENT ?= $(or $(strip $(AFP_TEST_SESSIONS)),Main)
+TEST_EXTRA_SESSIONS ?= $(if $(filter Main,$(TEST_PARENT)),Word_Lib)
 AFP_TEST_SESSIONS = \
   $(if $(filter ADS_List_Equations_Test,$(TEST_THEORY)),ADS_Functor) \
   $(if $(filter AFP_Integer_%,$(TEST_THEORY)),Affine_Arithmetic) \
@@ -55,11 +56,17 @@ ISABELLE_TEST_VERBOSE  := "$(ISABELLE)" build -v -e -d $(TEST_ROOT_DIR) $(TEST_S
 ISABELLE_TEST_SILENT   := "$(ISABELLE)" build -e -d $(TEST_ROOT_DIR) $(TEST_SESSION)
 
 export ISABELLE_CARGO
+# Set to 1 for Stage-1-only HOL stress and differential validation.
+STAGE1_ONLY ?= 0
+export STAGE1_ONLY
 unexport RUSTC_BOOTSTRAP
 
-WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SESSION) in ".." = Main +' '  description "$(TEST_THEORY) test session"' '  options [timeout = $(TEST_TIMEOUT)]' '  sessions' '    "HOL-Library"' $(foreach session,$(TEST_EXTRA_SESSIONS),'    "$(session)"') '  directories' '    "translate"' '    "$(TEST_DIR)"' '  theories [document = false]' '    "translate/Rust_Base_Setup"' '    "$(TEST_DIR)/$(TEST_THEORY)"' '  export_files (in "$(TEST_DIR)/stage1/$(TEST_THEORY)") [2]' '    "*:**.rs"' '    "*:**.toml"' '    "*:**.ocaml"'; } > $(TEST_ROOT_FILE)
+WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SESSION) in ".." = "$(TEST_PARENT)" +' '  description "$(TEST_THEORY) test session"' '  options [timeout = $(TEST_TIMEOUT)]' '  sessions' '    "HOL-Library"' $(foreach session,$(TEST_EXTRA_SESSIONS),'    "$(session)"') '  directories' '    "translate"' '    "$(TEST_DIR)"' '  theories [document = false]' '    "translate/Rust_Base_Setup"' '    "$(TEST_DIR)/$(TEST_THEORY)"' '  export_files (in "$(TEST_DIR)/stage1/$(TEST_THEORY)") [2]' '    "*:**.rs"' '    "*:**.toml"' '    "*:**.ocaml"'; } > $(TEST_ROOT_FILE)
 
 #### Code generation ####
+
+mapping-tests:
+	+@PYTHONDONTWRITEBYTECODE=1 MAKE="$(MAKE)" CARGO="$(CARGO)" python3 test/run_mapping_tests.py
 
 # `-R` uses a generated requirements heap; let jEdit build or refresh it.
 open:
@@ -383,20 +390,20 @@ hol-gcd:
 	CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$CARGO_TOML" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
 	env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) run --locked --manifest-path "$$CARGO_TOML"
 
-# Rebuild the wildcard export even if the session heap is current.
+# Both HOL representations have a single wildcard export.
 hol-stress:
-	@echo ">>> Building HOL stress export ($(HOL_STRESS_SESSION))..."
-	rm -rf $(HOL_DIR)/stage1/Generate
+	@echo ">>> Building HOL stress exports ($(HOL_STRESS_SESSION))..."
+	rm -rf "$(HOL_DIR)/stage1/Generate" "$(HOL_DIR)/stage1/Generate_Binary_Nat"
 	"$(ISABELLE)" build -c -v -e -d . $(HOL_STRESS_SESSION)
-	@ROOT="$(HOL_DIR)/stage1/Generate"; \
-	MANIFEST=$$(find "$$ROOT" -mindepth 2 -maxdepth 2 -type f -name Cargo.toml -print | sort -V | tail -n 1); \
-	if [ -z "$$MANIFEST" ]; then \
-	  echo "ERROR: no exported Cargo.toml under $$ROOT"; \
-	  exit 1; \
-	fi; \
-	CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$MANIFEST" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
-	env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked --manifest-path "$$MANIFEST"
+	@for theory in Generate Generate_Binary_Nat; do \
+	  manifest="$(HOL_DIR)/stage1/$$theory/export1/Cargo.toml"; \
+	  test -f "$$manifest" || { echo "ERROR: missing $$manifest"; exit 1; }; \
+	  CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$manifest" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
+	  env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked --manifest-path "$$manifest" || exit 1; \
+	done
+ifneq ($(STAGE1_ONLY),1)
 	$(MAKE) -s opt DIR="$(HOL_DIR)" Name=Generate
+endif
 
 #### Evaluation ####
 
@@ -460,10 +467,10 @@ X64_ISABELLE_JAVA_HEAP ?= 768
 X64_OCAML_PACKAGES  ?= yojson
 X64_JANSSON_LIBS    ?= $(shell pkg-config --libs jansson 2>/dev/null || echo -ljansson)
 
-# Generate or reuse both Rust stages and compile their untouched exports before
+# Generate or reuse the requested Rust stages and compile their untouched exports before
 # any correctness harness is allowed to run.
 x64-rust-export:
-	@PYTHONDONTWRITEBYTECODE=1 CARGO="$(CARGO)" REBUILD="$(REBUILD)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" X64_ISABELLE_THREADS="$(X64_ISABELLE_THREADS)" X64_ISABELLE_TIMEOUT="$(X64_ISABELLE_TIMEOUT)" X64_ISABELLE_MAX_HEAP="$(X64_ISABELLE_MAX_HEAP)" X64_ISABELLE_JAVA_HEAP="$(X64_ISABELLE_JAVA_HEAP)" python3 $(X64_RUST_EXPORT) stage2
+	@PYTHONDONTWRITEBYTECODE=1 CARGO="$(CARGO)" REBUILD="$(REBUILD)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" X64_ISABELLE_THREADS="$(X64_ISABELLE_THREADS)" X64_ISABELLE_TIMEOUT="$(X64_ISABELLE_TIMEOUT)" X64_ISABELLE_MAX_HEAP="$(X64_ISABELLE_MAX_HEAP)" X64_ISABELLE_JAVA_HEAP="$(X64_ISABELLE_JAVA_HEAP)" python3 $(X64_RUST_EXPORT) $(if $(filter 1,$(STAGE1_ONLY)),,stage2)
 
 # Stage 1 compiles the raw Rust exports, then uses the Rust encoder to prepare
 # the machine-code inputs consumed by the stepper validation.
@@ -527,6 +534,8 @@ help:
 	@echo "  hol-stress                        Run the broad HOL code-generator export"
 	@echo ""
 	@echo "Validation:"
+	@echo "  mapping-tests                     Compile mapping profiles and run their Rust tests"
+	@echo "  STAGE1_ONLY=1                     Skip Stage 2 for hol-stress, SBPF and x64"
 	@echo "  macro_sbpf [REBUILD=1]            Run program-level SBPF validation"
 	@echo "  micro_sbpf [REBUILD=1]            Run instruction-level SBPF validation"
 	@echo "  micro_sbpf_gen [X=10000]          Generate SBPF instruction test data"

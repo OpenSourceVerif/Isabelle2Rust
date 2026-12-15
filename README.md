@@ -181,7 +181,33 @@ make gen DIR=test/example Name=RBT_Test
 
 | Component | Implementation |
 | --- | --- |
-| Code Translation | [Rust backend signatures](translate/code_rust.ML) and [basic mappings with source-specific BigInt types](translate/Rust_Base_Setup.thy) |
+| Rust target | [Thingol translation](translate/code_rust.ML) and [target registration](translate/Rust_Target.thy) |
+| Default mappings | [Rust_Base_Setup](translate/Rust_Base_Setup.thy) gives `nat`, `int` and `integer` distinct BigInt-backed types. [Rust_Source_Integer_BigInt_Setup](translate/Rust_Source_Integer_BigInt_Setup.thy) leaves the choice of `nat` representation to the importing theory. |
+| Numeric profiles | [BigInt](translate/Rust_BigInt_Setup.thy), [Checked128](translate/Rust_Checked128_Setup.thy) and [Dashu](translate/Rust_Dashu_Setup.thy) share [integer operations](translate/Rust_Numeric_Setup.thy). |
+| Machine words | Import `Rust_BigInt_WordU128_Setup` or `Rust_Checked128_WordU128_Setup` for [words from 1 to 128 bits](translate/Rust_Word_Setup.thy). |
+
+### 5.2 Stage-1 validation
+
+```bash
+make mapping-tests
+make hol-stress STAGE1_ONLY=1
+make macro_sbpf STAGE1_ONLY=1
+make micro_sbpf STAGE1_ONLY=1 X=10000
+make x64 STAGE1_ONLY=1 X=10000
+```
+
+`mapping-tests` runs `make gen` for each mapping example and regression, then runs
+the existing Rust assertions and operand checks. AFP-specific code equations live
+alongside their tests in [numerics](test/regression/numerics) and [types](test/regression/types).
+The first run may build the required AFP parent sessions and fetch Cargo dependencies.
+Set `CARGO_NET_OFFLINE=true` to use a populated Cargo cache.
+
+`hol-stress` compiles both the standard and binary-natural wildcard exports.
+The differential tests use the BigInt profile. SBPF runs the OCaml and Rust
+exports on the same programs and instruction inputs. x64 checks both exports
+against a native x86-64 CPU. Set `OCAML_VERSION` to match `ocamlopt -version`.
+The x64 build accepts `X64_ISABELLE_THREADS`, `X64_ISABELLE_MAX_HEAP` and
+`X64_ISABELLE_JAVA_HEAP` (heap sizes in MiB).
 
 ## 6. Stage-2: Code Optimization
 

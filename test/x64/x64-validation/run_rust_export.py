@@ -330,26 +330,19 @@ def ensure_ocaml_export(
     return not missing_after
 
 
-def install_lockfile(spec: ExportSpec) -> bool:
-    """Install only reproducibility metadata; generated Rust sources stay raw."""
-
-    if not LOCK_SOURCE.exists():
-        print(f"ERROR: shared generated-crate lockfile is missing: {rel(LOCK_SOURCE)}")
-        return False
-    destination = spec.crate_dir / "Cargo.lock"
-    shutil.copy2(LOCK_SOURCE, destination)
-    return True
-
-
 def compile_export(spec: ExportSpec, cargo: list[str]) -> bool:
     """Compile the untouched generated crate before correctness glue exists."""
 
-    if not install_lockfile(spec):
-        return False
     env = os.environ.copy()
     env.pop("RUSTC_BOOTSTRAP", None)
     env["RUSTFLAGS"] = "-Awarnings"
     manifest = spec.crate_dir / "Cargo.toml"
+    # Checked128 exports do not depend on num-bigint. Resolve the lock
+    # against this manifest just as make gen does for other profiles.
+    env["CARGO"] = shlex.join(cargo)
+    helper = ROOT / "scripts" / "ensure-cargo-lock.py"
+    if run([sys.executable, str(helper), str(manifest), str(LOCK_SOURCE)], cwd=ROOT, env=env):
+        return False
     announce("raw Cargo build", rel(manifest))
     return (
         run(
@@ -470,7 +463,7 @@ def main() -> int:
                 export_cache, rebuild=forced_rebuild
             )
     print("\n========================================")
-    print("x64 two-stage export summary")
+    print("x64 Rust export summary")
     print(
         f"  Stage-1 raw Rust export: Passed {passed} / "
         f"Failed {failed} / Total {len(exports)}"
