@@ -197,7 +197,14 @@ make x64 STAGE1_ONLY=1 X=10000
 ```
 
 `mapping-tests` runs `make gen` for each mapping example and regression, then runs
-the existing Rust assertions and operand checks. AFP-specific code equations live
+the existing Rust assertions and operand checks. Run one directory with
+`make mapping-tests DIR=test/regression/classes`. Each directory's `tests.mk`
+lists its theories in `MAPPING_TESTS`. Use `EXPORTS.<theory>` for crates other
+than the default single `export1`, `RUNTIME.<theory>.<export>` for ordered Rust
+test fragments, and `PARENT.<theory>` for an AFP parent session. The same
+parent selection applies to `make gen`.
+
+AFP-specific code equations live
 alongside their tests in [numerics](test/regression/numerics) and [types](test/regression/types).
 The first run may build the required AFP parent sessions and fetch Cargo dependencies.
 Set `CARGO_NET_OFFLINE=true` to use a populated Cargo cache.

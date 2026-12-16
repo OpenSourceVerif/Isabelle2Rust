@@ -15,16 +15,13 @@ TEST_SESSION    := Rust
 TEST_ROOT_DIR   := test-root
 TEST_ROOT_FILE  := $(TEST_ROOT_DIR)/ROOT
 TEST_TIMEOUT    ?= 300
-# Each isolated test session loads only the AFP sessions its theory imports.
-TEST_PARENT ?= $(or $(strip $(AFP_TEST_SESSIONS)),Main)
+# Build and check targets share the configuration beside the source theory.
+test-dir := $(or $(TEST_DIR),$(DIR))
+ifneq ($(test-dir),)
+include $(wildcard $(test-dir)/tests.mk)
+endif
+TEST_PARENT ?= $(or $(PARENT.$(TEST_THEORY)),Main)
 TEST_EXTRA_SESSIONS ?= $(if $(filter Main,$(TEST_PARENT)),Word_Lib)
-AFP_TEST_SESSIONS = \
-  $(if $(filter ADS_List_Equations_Test,$(TEST_THEORY)),ADS_Functor) \
-  $(if $(filter AFP_Integer_%,$(TEST_THEORY)),Affine_Arithmetic) \
-  $(if $(filter AFP_Field_Modulus_Test,$(TEST_THEORY)),Berlekamp_Zassenhaus) \
-  $(if $(filter MFOTL_String_Equations_Test,$(TEST_THEORY)),MFOTL_Checker) \
-  $(if $(filter PAC_Character_Equations_Test PAC_Literal_Equations_Test,$(TEST_THEORY)),PAC_Checker) \
-  $(if $(filter AFP_Divmod_%,$(TEST_THEORY)),Polynomial_Interpolation)
 HOL_DIR         ?= test/HOL_Codegenerator
 HOL_GCD_THEORY ?= Code_Test_Rust
 HOL_STRESS_SESSION ?= Rust-HOL-Codegenerator_Test
@@ -65,8 +62,38 @@ WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SES
 
 #### Code generation ####
 
+# Each directory declares its own theories, named exports and runtime fragments.
+ifeq ($(strip $(DIR)),)
+mapping-configs := $(wildcard test/*/tests.mk test/*/*/tests.mk)
 mapping-tests:
-	+@PYTHONDONTWRITEBYTECODE=1 MAKE="$(MAKE)" CARGO="$(CARGO)" python3 test/run_mapping_tests.py
+	@test -n "$(mapping-configs)" || { echo "No mapping test configurations found"; exit 1; }
+	+@set -e; for config in $(mapping-configs); do \
+	  $(MAKE) mapping-tests DIR="$$(dirname "$$config")"; \
+	done
+else
+mapping-checks := $(addprefix check-,$(MAPPING_TESTS))
+.PHONY: $(mapping-checks)
+mapping-tests: $(mapping-checks)
+	@test -n "$(mapping-checks)" || { echo "No mapping tests in $(DIR)"; exit 1; }
+	@$(CHECK_MAPPING_OUTPUT)
+
+# Assemble fragments in declaration order so they can share helper functions.
+define check-export
+	crate="$(DIR)/stage1/$*/$(1)"; \
+	$(if $(RUNTIME.$*.$(1)),mkdir -p "$$crate/tests"; \
+	  awk '1' $(addprefix $(DIR)/,$(RUNTIME.$*.$(1))) > "$$crate/tests/runtime.rs";) \
+	env -u MAKEFLAGS $(CARGO) test --quiet --locked --manifest-path "$$crate/Cargo.toml";
+endef
+
+exports = $(or $(EXPORTS.$*),export1)
+$(mapping-checks): check-%:
+	+@$(MAKE) gen DIR="$(DIR)" Name="$*"
+	@set -e; set -- "$(DIR)/stage1/$*"/*/Cargo.toml; \
+	if [ "$$#" -ne "$(words $(exports))" ]; then \
+	  echo "$* expected $(exports), found $$# crates"; exit 1; \
+	fi; \
+	$(foreach crate,$(exports),$(call check-export,$(crate)))
+endif
 
 # `-R` uses a generated requirements heap; let jEdit build or refresh it.
 open:
@@ -534,7 +561,7 @@ help:
 	@echo "  hol-stress                        Run the broad HOL code-generator export"
 	@echo ""
 	@echo "Validation:"
-	@echo "  mapping-tests                     Compile mapping profiles and run their Rust tests"
+	@echo "  mapping-tests [DIR=<dir>]         Compile mapping profiles and run their Rust tests"
 	@echo "  STAGE1_ONLY=1                     Skip Stage 2 for hol-stress, SBPF and x64"
 	@echo "  macro_sbpf [REBUILD=1]            Run program-level SBPF validation"
 	@echo "  micro_sbpf [REBUILD=1]            Run instruction-level SBPF validation"
