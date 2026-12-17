@@ -4,6 +4,8 @@
 
 从「端到端执行顺序」看两个入口在哪里汇合、各阶段何时执行。从「跨文件函数调用」追踪调用者和被调函数，从「跨阶段数据流」追踪 AST、索引、函数体事实和求解结果。每张分图中的节点都附有对应实现的源码节选，并可跳到上游或下游节点。
 
+以下图谱和示例保留重构前的讨论。当前阶段顺序、报告字段和构建方法见 [README](README.md)。绑定决策见 [ownership.rs](src/analysis/ownership.rs)，按绑定身份改名见 [rename.rs](src/transform/rename.rs)，分阶段复制统计见 [report.rs](src/pipeline/report.rs)。
+
 本文对应 `refactor/stage2`的默认 `cargo-opt`。现有 OA 在包内跨函数求解了 Copy 和 Borrow。它们分别决定“何时允许隐式复制”和“哪些参数可以借用”。当前缺少的是在这两项优化都生效后，从实际调用者和对外接口出发决定每个函数需要几个入口。
 
 ## 1. 谁调用谁
@@ -37,7 +39,7 @@ main → run                                            {bin/cargo-opt.rs}
 
 `--roundtrip` 从 [parse](src/frontend/parse.rs) 直接到 [render](src/frontend/print.rs)，输出前重新解析打印片段。普通优化会在两者之间运行分析和改写。
 
-已持有 RustLight AST 的库调用方走另一条入口：`optimize_crate → Index::new → pipeline`。这条入口返回改写后的 crate 和报告。普通模式下 `analysis()` 的结果进入 JSON；后面各 pass 直接查索引、遍历 AST。若显式使用 `--analysis-only`，调度器在输入副本上记录 LastUse 判定并提前返回。
+已持有 RustLight AST 的库调用方走另一条入口：`optimize_crate → Index::new → pipeline`。这条入口返回改写后的 crate 和报告。请求报告时，分析结果进入 JSON；后面各 pass 直接查索引、遍历 AST。若显式使用 `--analysis-only`，调度器在输入副本上记录 LastUse 判定并提前返回。
 
 ### Copy、LastUse、Borrow 之间传什么
 

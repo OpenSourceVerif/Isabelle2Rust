@@ -1,6 +1,6 @@
 # RustLight Stage 2 所有权优化器
 
-`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。旧 `RustModule` 调用方可将 Cargo 依赖路径改为 [optimize/legacy](legacy/Cargo.toml)，这一对照库仍需相邻的 RustLightAST。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
+`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。这个分支依赖相邻的 RustLightAST/rustlight-theories。旧 RustModule 入口在 Isabelle2Rust/main，依赖 RustLightAST/main。两组代码分别检出。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
 
 历史图谱对应重构前的目录。[打开 OA 调用与数据流图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [阅读阶段说明与入口保留条件](FLOW.md)
 
@@ -38,14 +38,14 @@ flowchart TD
 
 ## 文件依赖关系
 
-箭头从提供数据或接口的文件指向使用方。所有 Stage 2 文件均位于本仓库。
+箭头从提供数据或接口的文件指向使用方。Stage 2 在本仓库，生成的前端在相邻的 RustLightAST/src。
 
 ```mermaid
 flowchart LR
-  subgraph S1["RustLightAST 分文件导出"]
-    A["RL_Ident、RL_Types、RL_Ops"] --> T["RL_Syntax"]
-    T --> P["Parser"]
-    T --> Q["Printer"]
+  subgraph S1["RustLightAST/src"]
+    T["ast.rs"] --> A["util.rs"]
+    T --> P["parser.rs"]
+    T --> Q["printer.rs"]
   end
   subgraph S2["Isabelle2Rust/optimize/src"]
     V["transform + frontend/symbols.rs<br/>生成类型、遍历、符号表"] --> X["frontend/package.rs + analysis/index.rs<br/>模块、导入、类型与函数索引"]
@@ -70,7 +70,7 @@ flowchart LR
 
 ## 构建与使用
 
-以下命令从工作区根目录执行。前两条命令只需要 Isabelle2Rust 仓库、Rust 1.94.0、Cargo 依赖和 shasum。`oa-frontend` 校验已提交的快照。[重新导出说明](../rustlight/EXPORT.md) 记录了源版本。下面的示例输入来自 RustLightOA，也可以换成 Stage 1 的输出目录。
+从工作区根目录执行。工具链使用 Rust 1.94.0。前端来自 RustLightAST/rustlight-theories 的根包，重建方式见相邻仓库的 EXPORT.md。示例输入可换成任一 Stage 1 输出包。
 
 ```sh
 make -C Isabelle2Rust oa-frontend
@@ -87,11 +87,26 @@ cargo +1.94.0 check --offline --manifest-path /tmp/oa-tree/Cargo.toml
 
 `--roundtrip` 和库入口 `stage2::roundtrip` 跳过索引、分析和全部改写。每个解析成功的片段由 Printer 输出，再送回 Parser 检查能否读入。未解析片段按原位置拼回。该检查不比较 AST 相等性。上面的 Cargo 命令负责检查拼好的包。`--roundtrip` 可配合 `--analysis-report` 查看覆盖率，与分析模式及优化开关互斥。
 
-分析模式列出输入函数的绑定、调用和 clone 决定，不写输出包。优化模式的 `functions` 描述输入，`last_use` 记录 Mut 之后的实际决定。`clones_removed` 统计该遍历删除的 clone；Borrow 后续可能为取得拥有值而引入或移除 clone，最终代码的净变化需从输出测量。每个文件另有 `parsed_fragments` 和 `original_fragments`，优化模式还列出保留项的首行。
+分析模式列出输入函数的绑定、调用和 clone 决定，不写输出包。优化模式的 `functions` 描述输入，`last_use` 记录 Mut 之后的实际决定。`clones_removed` 统计该遍历删除的 clone；Borrow 后续可能为取得拥有值而引入或移除 clone，报告中的 `clone_audit` 记录可分析函数在各轮前后的静态调用点数，按模块和函数名汇总净增减。一次执行会调用多少次、会分配多少内存，需要另行测量。每个文件另有 `parsed_fragments` 和 `original_fragments`，优化模式还列出保留项的首行。
 
 可独立关闭 `copy`、`mut`、`last-use`、`borrow`、`prefer-owned`、`binding-cleanup`、`closure`、`match-cleanup`，开关形式为 `--disable-名称`。`--keep-unused-copy` 保留未调用的专门化函数。`--disable-closure-cleanup` 仍是 `--disable-closure` 的别名。
 
-适用范围是 Isabelle2Rust 的生成代码。对于结构性 clone，模型假设实例化的泛型遵循生成代码的值语义。Rust 对手写 `Clone` 没有这一保证。优化器识别到具体的自定义 clone 或析构实现时会收紧改写。生成 Parser 无法接收的顶层项保留原文，带原文标记的整个文件按字节复制。
+适用范围是 Isabelle2Rust 的生成代码。公开泛型的 Clone 可能改变值，普通入口保留这种调用。只有在调用点核实了 Copy 和复制行为的内部特化入口才可额外消除泛型复制。隐式格式读取或泛型名遮蔽会阻止相关函数的改写。生成 Parser 无法接收的顶层项保留原文，带原文标记的整个文件按字节复制。
 
 
 需要从包外多次查看同一个输入时，使用导出包提供的公开借用入口，例如 `ftree_all_borrowed(&tree)`。原按值入口仍可用，适合调用者已经拥有输入且可以交出所有权的情形。两种入口的测量和真实解释器的验收见[性能复核](ACCEPTANCE.md#2026-12-04-生成代码的运行时复核)。
+
+## 自举
+
+正常构建只需要 R0。R0 是 Stage 1 生成的前端，编译出的优化器称为 O0。在 Isabelle2Rust 下运行下面的脚本，目录必须尚未创建。脚本读取相邻 RustLightOA 的固定样例，可重复用 --package 参数加入其他 Stage 1 包。
+
+```sh
+python3 scripts/bootstrap-stage2.py /tmp/stage2-bootstrap
+python3 optimize/tests/acceptance.py --binary /tmp/stage2-bootstrap/O1/target/release/cargo-opt --seed 7649 --cases 120 --work /tmp/stage2-o1
+```
+
+1. O0 用 --preserve-api 处理 R0。这个选项保留已有派生、别名和泛型约束，将新增借用入口限制在包内。脚本沿用原 ast.rs，核对模块出口、原文运行库和公开函数签名，得到 R1。
+2. 同一份优化器源码以 R1 为依赖编译成 O1。各轮使用独立 Cargo 目标目录，检查依赖文件和源码哈希。O1 再次优化 R0，结果必须与 R1 相同。
+3. O1 处理手写优化器。与只解析再打印的结果相比，记录额外改写。候选 O2 使用完整清单、锁文件和 R1 编译，参与相同的测试。输出保存在指定目录，不覆盖两个仓库的源码。
+
+各轮命令、耗时和退出码见 commands.jsonl。verified.json 仅在全部对照通过后生成。实际采用的版本和选择依据见[验收](ACCEPTANCE.md)。

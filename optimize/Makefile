@@ -1,14 +1,12 @@
-.PHONY: setup-tests setup-test clean-test-configs
+.PHONY: test acceptance bootstrap
 
-setup-tests:
-	../scripts/setup-optimize-test-projects.sh
+test:
+	cargo +1.94.0 test --all-targets --locked --offline
 
-setup-test:
-	@if [ -z "$(PROJECT)" ]; then \
-		echo "usage: make setup-test PROJECT=tests/fixtures/Your_Project"; \
-		exit 1; \
-	fi
-	../scripts/setup-optimize-test-projects.sh "$(PROJECT)"
+acceptance:
+	python3 tests/acceptance.py --seed 7649 --cases 120
+	python3 tests/acceptance.py --seed 20261203 --cases 120
 
-clean-test-configs:
-	../scripts/setup-optimize-test-projects.sh --clear-all
+bootstrap:
+	@test -n "$(WORK)" || { echo 'usage: make bootstrap WORK=/path/to/new-directory'; exit 1; }
+	python3 ../scripts/bootstrap-stage2.py "$(WORK)"

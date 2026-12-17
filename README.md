@@ -25,7 +25,6 @@ The project was tested with:
 ```text
 Isabelle2Rust/
 ├── translate/              # Stage-1 Rust backend for Isabelle/HOL code generation
-├── rustlight/              # Pinned Isabelle export used by Stage 2
 ├── optimize/               # Stage-2 Rust ownership-aware code optimizer
 ├── test/
 │   ├── HOL_Codegenerator/  # Official library-scale stress tests
@@ -38,10 +37,13 @@ Isabelle2Rust/
 │   └── results/            # Evaluation results
 └── ROOT                    # Isabelle session definitions
 
-RustLightAST/               # Optional frontend sources and legacy optimizer dependency
+RustLightAST/               # Stage 1 frontend from rustlight-theories
 ```
 
-Stage 2 builds directly from the [pinned frontend](rustlight/EXPORT.md). Only frontend regeneration and the [legacy optimizer](optimize/legacy/Cargo.toml) require a sibling `RustLightAST/` checkout. See [Stage 2](optimize/README.md) for the independent build and roundtrip commands.
+Stage 2 on refactor/stage2 consumes the sibling RustLightAST/rustlight-theories
+package (07144ef). See [Stage 2](optimize/README.md) for the build, API and
+bootstrap commands. For the historical pipeline, pair Isabelle2Rust/main or
+Isabelle2Rust/rustlight-theories with RustLightAST/main in another directory.
 
 ## 3. Installation
 
@@ -138,16 +140,13 @@ export OCAML_VERSION="$(ocamlopt -version)"
 
 `OCAML_VERSION` selects the version expected by the SBPF test runners.
 
-For a checkout that also includes the optional frontend sources, use the following layout.
+For this development branch, arrange the two local checkouts as siblings.
+The frontend is built directly from its checked-in Stage 1 output.
 
 ```bash
-mkdir Isabelle2Rust-workspace
-cd Isabelle2Rust-workspace
-
-git clone -b main https://github.com/OpenSourceVerif/RustLightAST.git
-
-git clone -b main https://github.com/OpenSourceVerif/Isabelle2Rust.git
-cd Isabelle2Rust
+cd Isabelle2Rust-workspace/Isabelle2Rust
+make oa-frontend
+make -C optimize test
 ```
 
 ## 4. Quick Start

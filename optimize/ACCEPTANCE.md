@@ -1,8 +1,24 @@
 # Stage 2 验收与论文对照
 
-## refactor/stage2 验收
+## 2026-12-17 分支迁移与自举
 
-本次在 zjulab 使用 Rust 1.94.0，固定 [RustLightAST 5426dea 分文件前端](../rustlight/EXPORT.md) 和 RustLightOA cfe14e4 样例。`948e329` 直接接入该前端有 AST 接口不兼容，性能对照采用已适配接口、尚未拆分模块的 `34a9102`。归档目录为 `runs/refactor-stage2.Kndnj4pt`。
+在 ZJULab 的 runs/stage2-migrate.ZOtjbbao 复核，使用 Rust 1.94.0 和 Isabelle2025。前端为 RustLightAST/rustlight-theories 07144ef，样例为 RustLightOA cfe14e4。优化器源码见 b718a8a。[自举脚本](../scripts/bootstrap-stage2.py) 使用独立目标目录。
+
+| 检查 | 结果 |
+| --- | --- |
+| 与 main 对齐的旧管线 | 175 项库测试、4 项其他测试、InfixPrecedence 的 gen 和 opt 通过 |
+| O0、O1、O2 | 各 42 项测试通过。28 个包共 111 个文件，原包、无优化和三版优化均可编译，三版 Rust 源码相同 |
+| 前端 R0 到 R1 | 563 个片段解析、9 个保留。320 个公开自由函数签名一致。可分析函数中的 clone 调用点 6982 → 5933。112 个成功输入的 AST、符号和打印字节相同，另外 3 个输入均被拒绝 |
+| 递归开销 | [分配测试](tests/recursive_cost.py) 记录深度 512 的直接递归从 130816 次堆分配降到 0。先绑定再传递为 0 |
+| 固定样例 | 20 个包、54 个文件、原文片段 0。源码中 .clone() 从 617 处降到 135 处 |
+| 差分 | 随机种子 7649 和 20261203，各从 120 个函数扩展到 138 和 136 个。原包、无优化、默认及 8 个单项开关的输出对照通过 |
+| 手写 Stage 2 | 28 个文件，147 个片段解析、95 个保留。相对于无优化重印，额外改写文件为 0。暂不采用 O2 |
+
+保留默认 O0。配对运行 11 轮，样例 7649 上 O0、O1 的优化耗时中位数分别为 197.733 和 198.516 毫秒。700 行输出相同。该样本未显示 O1 的稳定优势。自举重放始终以原始 R0 为输入，不检验反复优化 R1 的幂等性。
+
+## 早期 refactor/stage2 验收
+
+本次在 zjulab 使用 Rust 1.94.0，固定 RustLightAST 5426dea 分文件前端 和 RustLightOA cfe14e4 样例。`948e329` 直接接入该前端有 AST 接口不兼容，性能对照采用已适配接口、尚未拆分模块的 `34a9102`。归档目录为 `runs/refactor-stage2.Kndnj4pt`。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -14,12 +30,11 @@
 
 [新增回归](tests/roundtrip.rs) 包含曾触发 E0382 的短路赋值、模式遮蔽、特化名称冲突、条件链、循环与原文片段。测试范围限于所列输入。优化后的语义保持仍需单独证明。
 
-从 Isabelle2Rust 根目录运行以下命令。默认测试只依赖仓库内的快照和缓存的 Cargo 依赖。旧库测试需要相邻 RustLightAST，固定样例需要相邻 RustLightOA，`--local-exports` 使用已有 Stage 1 导出。配对脚本使用独立目标目录构建的两份 release 二进制，最后一个参数应为新目录。
+从 Isabelle2Rust 根目录运行以下命令。当前版本使用相邻的 RustLightAST/rustlight-theories，固定样例需要相邻 RustLightOA，`--local-exports` 使用已有 Stage 1 导出。配对脚本使用独立目标目录构建的两份 release 二进制，最后一个参数应为新目录。
 
 ```sh
 make oa-frontend
 cargo +1.94.0 test --all-targets --locked --offline --manifest-path optimize/Cargo.toml
-cargo +1.94.0 test --all-targets --locked --offline --manifest-path optimize/legacy/Cargo.toml
 python3 optimize/tests/acceptance.py --local-exports --work /tmp/stage2-local
 python3 optimize/tests/acceptance.py --seed 7649 --cases 120 --work /tmp/stage2-7649
 python3 optimize/tests/acceptance.py --seed 20261203 --cases 120 --work /tmp/stage2-20261203
