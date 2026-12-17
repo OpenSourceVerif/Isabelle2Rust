@@ -141,7 +141,7 @@ def main():
             if (src/name).exists():
                 shutil.copy(src/name,original)
         def check(mode,package):
-            run(key+"-"+mode+"-check",CARGO+["check","--offline"],work/"case-target",package)
+            run(key+"-"+mode+"-check",CARGO+["check","--offline"],work/"case-target"/key/mode,package)
         check("input",original)
         for name,exe in (("roundtrip",o0),("O0",o0),("O1",o1),("O2",o2)):
             dest = original.parent/name

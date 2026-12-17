@@ -95,7 +95,9 @@ def optimized(binary, src, dest, flags=()):
     run([binary, src, "--out-dir", dest, "--analysis-report", report, *flags])
     return json.loads(report.read_text())
 
-def check(src, target):
+def check(src):
+    # Same-named exports can have identical timestamps but different contents.
+    target = src / "target"
     run([*CARGO, "check", "--quiet", "--offline", "--manifest-path", src/"Cargo.toml"],
         env=dict(os.environ, CARGO_TARGET_DIR=str(target)))
 
@@ -113,7 +115,7 @@ def check_local_exports(binary, root):
         shutil.copytree(manifest.parent, source, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("target", "opt"))
         try:
-            check(source, work / "target")
+            check(source)
         except RuntimeError as failure:
             exceptions = (("fpp-insort-", "BigInt: Linorder"),
                           ("fpp-tree-delete-", "BigInt: Candidate::Equal"))
@@ -122,9 +124,9 @@ def check_local_exports(binary, root):
                 continue
             raise
         optimized(binary, source, work / "roundtrip", ["--roundtrip"])
-        check(work / "roundtrip", work / "target")
+        check(work / "roundtrip")
         report = optimized(binary, source, work / "output")
-        check(work / "output", work / "target")
+        check(work / "output")
         print(f"PASS {manifest.relative_to(repo)}: {len(report['files'])} files", flush=True)
         passed += 1
     print(f"{passed}/{len(manifests)} inputs compiled; all {passed} optimized outputs compiled", flush=True)
@@ -164,12 +166,12 @@ def behavior(src, probe, target):
 
 def differential(binary, root, cases, flags):
     src, probe = generated(root,cases)
-    expected=behavior(src,probe,root/"target")
+    expected=behavior(src,probe,root/"target-input")
     report=optimized(binary,src,root/"out",flags)
     module = next((row for row in report["files"] if row["module"] == "crate::ops"), None)
     if not module or not module["parsed_fragments"] or module["original_fragments"]:
         raise RuntimeError("a generated test was passed through unparsed")
-    if behavior(root/"out",probe,root/"target") != expected:
+    if behavior(root/"out",probe,root/"target-output") != expected:
         raise RuntimeError("observable output differs")
     return report
 
@@ -229,15 +231,15 @@ def main():
         # Cargo writes a lockfile on check, so test a temporary copy of the input.
         src=root/"fixtures"/case.parent.name/"input"
         shutil.copytree(case.parent,src,dirs_exist_ok=True,ignore=shutil.ignore_patterns("target","opt"))
-        check(src,root/"fixture-target")
+        check(src)
         plain=src.parent/"roundtrip"
         coverage=optimized(binary,src,plain,["--roundtrip"])
         if any(row["original_fragments"] for row in coverage["files"]):
             raise RuntimeError(f"roundtrip skipped part of {src}")
-        check(plain,root/"fixture-target")
+        check(plain)
         dest=src.parent/"output"
         report=optimized(binary,src,dest)
-        check(dest,root/"fixture-target")
+        check(dest)
         counts[0]+=1
         counts[1]+=len(report["files"])
         counts[2]+=sum(r["original_fragments"] for r in report["files"])
