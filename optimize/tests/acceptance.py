@@ -203,6 +203,7 @@ def checked_differential(binary, work, cases, flags):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary",type=Path,help="test a specific bootstrap binary without rebuilding it")
     parser.add_argument("--seed",type=int,default=7649)
     parser.add_argument("--cases",type=int,default=80)
     parser.add_argument("--work",type=Path)
@@ -212,9 +213,13 @@ def main():
     root=args.work or Path(tempfile.mkdtemp(prefix="rustlight-acceptance-"))
     root.mkdir(parents=True,exist_ok=True)
     print(f"work={root} seed={args.seed}",flush=True)
-    run([*CARGO,"build","--release","--locked","--offline","--manifest-path",ROOT/"Cargo.toml"])
-    meta=json.loads(run([*CARGO,"metadata","--no-deps","--format-version","1","--manifest-path",ROOT/"Cargo.toml"]))
-    binary=Path(meta["target_directory"])/"release/cargo-opt"
+    if args.binary:
+        binary=args.binary.resolve(strict=True)
+        print(f"binary={binary}",flush=True)
+    else:
+        run([*CARGO,"build","--release","--locked","--offline","--manifest-path",ROOT/"Cargo.toml"])
+        meta=json.loads(run([*CARGO,"metadata","--no-deps","--format-version","1","--manifest-path",ROOT/"Cargo.toml"]))
+        binary=Path(meta["target_directory"])/"release/cargo-opt"
     if args.local_exports:
         check_local_exports(binary, root)
         return
