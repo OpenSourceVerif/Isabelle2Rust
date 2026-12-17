@@ -2,7 +2,7 @@ use crate::pipeline::Options;
 use crate::{analysis::*, frontend::*, transform::*};
 mod matches;
 pub use matches::matches;
-use rustlight::RL_Ident::Lt;
+use rustlight::ast::Lt;
 
 fn bool_lit(e: &Expr) -> Option<bool> {
     if let Ekind::ELit(Lit::LBool(v)) = kind(e) {

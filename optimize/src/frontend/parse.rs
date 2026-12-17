@@ -160,7 +160,7 @@ fn raw_impl_effects(fragment: &str, effects: &mut Vec<(String, String)>) {
 fn collect_facts(fragment: &str, module: &str, tab: &mut Symtab, facts: &mut Modules) {
     if let Some(header) = declaration(fragment) {
         if let Opt::Some((next, tree)) =
-            rustlight::Parser::parse_module(tab.clone(), List::from_source(header.as_bytes()))
+            rustlight::parser::parse_module(tab.clone(), List::from_source(header.as_bytes()))
         {
             *tab = next;
             facts.push((module.into(), tree));
@@ -169,7 +169,7 @@ fn collect_facts(fragment: &str, module: &str, tab: &mut Symtab, facts: &mut Mod
 }
 
 pub(crate) fn parse(sources: Vec<Source>, collect: bool) -> ParsedPackage {
-    let mut tab = rustlight::RL_Ident::initial_symtab();
+    let mut tab = rustlight::util::initial_symtab();
     let mut mods = Modules::new();
     let mut declarations = Modules::new();
     let mut effects = Vec::new();
@@ -199,7 +199,7 @@ pub(crate) fn parse(sources: Vec<Source>, collect: bool) -> ParsedPackage {
                 let parsed = if fragment.trim_start().starts_with("#!") {
                     Opt::None
                 } else {
-                    rustlight::Parser::parse_module(
+                    rustlight::parser::parse_module(
                         tab.clone(),
                         List::from_source(fragment.as_bytes()),
                     )

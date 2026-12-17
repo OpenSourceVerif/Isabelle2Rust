@@ -109,7 +109,7 @@ impl Visit for Mutation<'_, '_> {
                     .is_some_and(|(a, b)| {
                         let tab = self.c.symbols.table();
                         let show =
-                            |t: &Ty| vec(rustlight::Printer::type_text(tab.clone(), t.clone()));
+                            |t: &Ty| vec(rustlight::printer::type_text(tab.clone(), t.clone()));
                         self.c.transparent_clone(a, &BTreeSet::new()) && show(a) == show(b)
                     });
                 if same

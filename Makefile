@@ -37,7 +37,7 @@ OCAMLFIND              ?= ocamlfind
 ISABELLE_EXPORTED_LOCK := $(CURDIR)/scripts/isabelle-exported.Cargo.lock
 CARGO_LOCK_HELPER      := $(CURDIR)/scripts/ensure-cargo-lock.py
 OPTIMIZE_DIR           := $(CURDIR)/optimize
-OA_MANIFEST            := $(CURDIR)/rustlight/Cargo.toml
+OA_MANIFEST            := $(CURDIR)/../RustLightAST/Cargo.toml
 OPT_STACK_KB            ?= 65536
 EXPORT_ITEM_COUNTER    := $(CURDIR)/scripts/count-rust-export-items.pl
 RQ1_GENERATED_LOC      := $(CURDIR)/evaluation/scripts/rq1/count-generated-loc.py
@@ -184,7 +184,7 @@ gen:
 
 .PHONY: oa-frontend
 oa-frontend:
-	@cd rustlight && shasum -a 256 -c SHA256SUMS
+	@cd "$(dir $(OA_MANIFEST))" && shasum -a 256 -c SHA256SUMS
 
 # opt: optimize every stage1 Rust export into stage2/<theory>/<export>/, then build it
 # Usage: make opt DIR=<dir> Name=<theory>   (single)

@@ -63,7 +63,7 @@ impl Aliases<'_> {
             .map(|(&a, &b)| (a, Ty::TyVar(b)))
             .collect();
         let normalized = subst(ty, &sub);
-        let key = String::from_utf8(vec(rustlight::Printer::type_text(
+        let key = String::from_utf8(vec(rustlight::printer::type_text(
             self.symbols.table(),
             normalized.clone(),
         )))

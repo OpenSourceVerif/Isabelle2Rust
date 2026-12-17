@@ -33,10 +33,10 @@ pub(crate) fn render(
                 }
                 Part::Parsed(i) => {
                     let bytes =
-                        rustlight::Printer::print_module(tab.clone(), modules[i].take().unwrap());
+                        rustlight::printer::print_module(tab.clone(), modules[i].take().unwrap());
                     if check
                         && matches!(
-                            rustlight::Parser::parse_module(tab.clone(), bytes.clone()),
+                            rustlight::parser::parse_module(tab.clone(), bytes.clone()),
                             Opt::None
                         )
                     {

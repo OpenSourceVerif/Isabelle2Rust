@@ -125,7 +125,7 @@ fn copy_specializations_are_reachable_and_respect_the_switch() {
 #[test]
 fn direct_crate_api_preserves_paths_and_uses_the_shared_symbol_table() {
     use rustlight::{
-        Bytes::List, Parser::parse_crate, Printer::print_crate, RustLight::Option as Opt,
+        Bytes::List, parser::parse_crate, printer::print_crate, RustLight::Option as Opt,
     };
     let sources = List::cons(
         (List::nil(), List::literal(b"pub mod other;")),

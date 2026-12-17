@@ -16,7 +16,7 @@ pub(super) fn analysis(mods: &mut Modules, s: &Symbols, index: &Index) -> Vec<se
             inspect(&e, |x| {
                 if let Ekind::EVar(Ident::Local(name, id)) = kind(x) {
                     bindings.entry(*id).or_insert_with(||serde_json::json!({"name":s.name(*name),"id":id,
-                    "type":facts.types.get(id).map(|t|String::from_utf8(vec(rustlight::Printer::type_text(s.table(),t.clone()))).unwrap()),
+                    "type":facts.types.get(id).map(|t|String::from_utf8(vec(rustlight::printer::type_text(s.table(),t.clone()))).unwrap()),
                     "possibly_borrowed_or_captured":facts.protected.contains(id)}));
                 }
                 if let Ekind::ECall(t, _, _) = kind(x) {

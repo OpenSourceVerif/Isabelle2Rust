@@ -105,7 +105,7 @@ impl Context<'_> {
             params: &BTreeSet<u64>,
             visiting: &mut BTreeSet<String>,
         ) -> Option<usize> {
-            use rustlight::RL_Types::IntTy;
+            use rustlight::ast::IntTy;
             if generic_id(t).is_some_and(|i| params.contains(&i)) {
                 return Some(1);
             }
@@ -179,7 +179,7 @@ impl Context<'_> {
     pub fn canonical(&self, t: &Ty) -> Ty {
         let mut t = t.clone();
         if let Ty::TyContainer(path, kind, arg) = t {
-            use rustlight::RL_Types::ContainerKind;
+            use rustlight::ast::ContainerKind;
             let ids = vec(path);
             let arg = Box::new(self.canonical(&arg));
             if standard_container_path(&ids, self) {

@@ -1,15 +1,12 @@
 //! Traversal of the generated nodes. Lists are persistent in the export.
 pub use rustlight::{
     Bytes::List,
-    RL_Ident::{Attr, Derive, Ident, Mut, Symtab, Vis},
-    RL_Ops::{Bop, Lit, Uop},
-    RL_Syntax::*,
-    RL_Types::Ty,
+    ast::*,
     RustLight::Option as Opt,
 };
 pub use std::collections::{BTreeMap, BTreeSet};
 
-pub use rustlight::RL_Ident::PathRef as AstPath;
+pub use rustlight::ast::PathRef as AstPath;
 pub fn written(AstPath::PathRef(ids, _): &AstPath) -> Vec<u64> {
     vec(ids.clone())
 }
