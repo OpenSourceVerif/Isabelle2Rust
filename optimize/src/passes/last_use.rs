@@ -7,7 +7,7 @@ pub fn last_use(
 ) -> (usize, Vec<serde_json::Value>) {
     let facts = BodyFacts::new(f, c);
     let FnDecl::FnDecl(_, _, sig, b) = f;
-    let mut pass = Liveness {
+    let mut pass = Liveness { policy: Ownership {
         facts: &facts,
         c,
         copy_params: c.parameters(sig, "Copy"),
@@ -18,55 +18,18 @@ pub fn last_use(
             .collect(),
         copy,
         move_last,
-        removed: 0,
+        }, removed: 0,
         reads: Vec::new(),
     };
     pass.block(b, &mut BTreeSet::new(), true);
     (pass.removed, pass.reads)
 }
-type Live = BTreeSet<u64>;
 struct Liveness<'a, 'b> {
-    facts: &'a BodyFacts,
-    c: &'a Context<'b>,
-    copy_params: Live,
-    clone_params: Live,
-    copy: bool,
-    move_last: bool,
+    policy: Ownership<'a, 'b>,
     removed: usize,
     reads: Vec<serde_json::Value>,
 }
-enum Decision {
-    Move,
-    Copy,
-    Keep(&'static str),
-}
-impl Decision {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Move => "move",
-            Self::Copy => "copy",
-            Self::Keep(reason) => reason,
-        }
-    }
-}
 impl Liveness<'_, '_> {
-    fn decide(&self, id: u64, allow: bool, later: bool, protected: bool) -> Decision {
-        use Decision::*;
-        match self.facts.types.get(&id) {
-            None => Keep("unknown type"),
-            Some(Ty::TyRef(..)) => Keep("borrowed binding"),
-            Some(t) if !self.c.transparent_clone(t, &self.clone_params) => {
-                Keep("observable or unknown Clone implementation")
-            }
-            Some(t) if self.copy && self.c.is_copy(t, &self.copy_params) => Copy,
-            Some(_) if !self.move_last => Keep("last-use disabled"),
-            Some(_) if !allow => Keep("control-flow boundary"),
-            Some(_) if later => Keep("read on a continuation"),
-            Some(_) if protected => Keep("possible live borrow or reusable capture"),
-            Some(_) => Move,
-        }
-    }
-
     fn block(&mut self, b: &mut Blk, live: &mut Live, allow: bool) {
         let Blk::Body(ss, tail) = b;
         if let Opt::Some(x) = tail.as_mut() {
@@ -116,9 +79,9 @@ impl Liveness<'_, '_> {
                     | Ekind::ERcNew(..)
             ) || clone_of(x).is_some();
             if !fresh
-                || !self.move_last
-                || !infer(x, &self.facts.types, self.c).is_some_and(|t| {
-                    !matches!(t, Ty::TyRef(..)) && self.c.transparent_clone(&t, &self.clone_params)
+                || !self.policy.move_last
+                || !infer(x, &self.policy.facts.types, self.policy.c).is_some_and(|t| {
+                    !matches!(t, Ty::TyRef(..)) && self.policy.c.transparent_clone(&t, &self.policy.clone_params)
                 })
             {
                 break;
@@ -130,14 +93,14 @@ impl Liveness<'_, '_> {
         }
         let receiver = clone_of(e).and_then(local);
         if let Some(id) = receiver {
-            let protected = self.facts.persistent_loans.contains(&id)
-                || self
+            let protected = self.policy.facts.persistent_loans.contains(&id)
+                || self.policy
                     .facts
                     .local_loans
                     .get(&id)
                     .is_some_and(|aliases| !aliases.is_disjoint(live));
             let later = live.contains(&id);
-            let decision = self.decide(id, allow, later, protected);
+            let decision = self.policy.decide(id, allow, later, protected);
             self.reads.push(serde_json::json!({"binding":id,"live_after":later,"protected":protected,"decision":decision.label()}));
             if matches!(decision, Decision::Move | Decision::Copy) {
                 *e = clone_of(e).unwrap().clone();

@@ -266,3 +266,6 @@ pub fn bound_name(p: &Pat) -> Option<(u64, u64)> {
         _ => binding(p),
     }
 }
+
+mod rename;
+pub(crate) use rename::Rename;
