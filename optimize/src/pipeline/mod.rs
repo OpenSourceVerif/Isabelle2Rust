@@ -84,24 +84,28 @@ fn pipeline(
         });
         return Ok(serde_json::json!({"functions":analysis,"last_use":records}));
     }
-    let mut audit=report::Audit::new(mods,s);
+    let mut audit = report::Audit::new(mods, s);
     if !options.disable_match_cleanup {
         cleanup::matches(mods, s, index);
     }
-    audit.record("match",mods,s);
+    audit.record("match", mods, s);
     if !options.disable_copy {
         copy::apply(mods, s, index, options.keep_unused_copy);
     }
-    audit.record("copy",mods,s);
+    audit.record("copy", mods, s);
     let mut moves = 0;
     let mut mutations = 0;
     if !options.disable_mut {
-        scopes(mods,s,|m,items| {
-            let c=Context{module:m,symbols:s,index};
-            functions(items,|f| mutations+=mutation::mutation(f,&c));
+        scopes(mods, s, |m, items| {
+            let c = Context {
+                module: m,
+                symbols: s,
+                index,
+            };
+            functions(items, |f| mutations += mutation::mutation(f, &c));
         });
     }
-    audit.record("mutation",mods,s);
+    audit.record("mutation", mods, s);
     let mut last_use_report = Vec::new();
     scopes(mods, s, |m, items| {
         let c = Context {
@@ -117,18 +121,18 @@ fn pipeline(
             last_use_report.push(serde_json::json!({"function":qname(m,s.name(*n)),"clone_sites_reverse_order":reads}));
         });
     });
-    audit.record("last_use",mods,s);
+    audit.record("last_use", mods, s);
     let borrowed = if options.disable_borrow {
         0
     } else {
         borrow::borrow(mods, s, index, !options.disable_prefer_owned)?
     };
-    if borrowed>0 {
-        index.funcs.extend(Index::new(mods,s).funcs);
+    if borrowed > 0 {
+        index.funcs.extend(Index::new(mods, s).funcs);
     }
-    audit.record("borrow",mods,s);
+    audit.record("borrow", mods, s);
     cleanup::finish(mods, s, index, options);
-    audit.record("cleanup",mods,s);
+    audit.record("cleanup", mods, s);
     Ok(
         serde_json::json!({"functions":analysis,"last_use":last_use_report,"mutations":mutations,"clone_audit":audit.finish(),"clones_removed":moves,"borrowed_parameters":borrowed}),
     )

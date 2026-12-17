@@ -25,8 +25,25 @@ impl Context<'_> {
             _ => false,
         }
     }
-    /// Stage-1 type parameters range over HOL values. A known user-defined
-    /// Clone (also inside a derived aggregate) may change the represented value.
+    /// Only generated variants whose actual arguments were checked can
+    /// assume that cloning a type parameter preserves its value.
+    /// Before canonicalization an unqualified T may name either a parameter
+    /// or an item. Do not infer ownership from the item when T shadows it.
+    pub fn shadowed_type(&self, FnDecl::FnDecl(_, _, FnSig::FnSig(_, gs, ..), _): &FnDecl) -> bool {
+        vec(gs.clone()).iter().any(|g| {
+            matches!(g,Gparam::GPType(n,_) if
+            self.index.datatype(self.module,&[*n],self.symbols).is_some()
+            || matches!(self.symbols.name(*n),"Vec"|"Box"|"String"|"Rc"|"PhantomData"))
+        })
+    }
+    pub fn transparent_params(&self, FnSig::FnSig(n, ..): &FnSig) -> BTreeSet<u64> {
+        self.index
+            .specialized
+            .get(&qname(self.module, self.symbols.name(*n)))
+            .cloned()
+            .unwrap_or_default()
+    }
+    /// A user-defined Clone can change the represented value, even with Copy.
     pub fn transparent_clone(&self, t: &Ty, generics: &BTreeSet<u64>) -> bool {
         fn check(c: &Context, t: &Ty, params: &BTreeSet<u64>, seen: &mut BTreeSet<String>) -> bool {
             if generic_id(t).is_some_and(|n| params.contains(&n)) {

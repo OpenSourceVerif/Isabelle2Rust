@@ -28,6 +28,9 @@ fn raw_bytes_and_clones_survive_roundtrip() {
 }
 
 fn compare(name: &str, source: &str, main: &str) {
+    compare_raw(name, source, main, 0)
+}
+fn compare_raw(name: &str, source: &str, main: &str, raw: usize) {
     let dir = std::env::temp_dir().join(format!("stage2-{}-{name}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let run = |text: &str| {
@@ -57,7 +60,7 @@ fn compare(name: &str, source: &str, main: &str) {
     ] {
         let out = result.unwrap();
         let file = &out.files[0];
-        assert_eq!(file.raw, 0, "{}", out.report);
+        assert_eq!(file.raw, raw, "{}", out.report);
         assert!(file.parsed > 0);
         assert_eq!(expected, run(&file.source), "{}", file.source);
     }
@@ -136,4 +139,65 @@ fn nested_shadow_does_not_change_closure_capture() {
            }"#,
         r#"println!("{} {}",f(42)(0),f(42)(7));"#,
     );
+}
+
+#[test]
+fn nested_pattern_constraints_and_names_survive() {
+    compare(
+        "at_matrix",
+        "pub fn f(b:bool)->i32{match b{x @ _=>match x{true=>1,false=>2}}}",
+        r#"println!("{:?}",(f(false),f(true)));"#,
+    );
+    compare(
+        "overlap",
+        "pub fn f(p:(bool,i32))->i32{match p{(x,y)=>match x{true=>y,y=>3}}}",
+        r#"println!("{:?}",(f((true,5)),f((false,5))));"#,
+    );
+}
+
+#[test]
+fn panic_format_reads_survive_moves_and_renaming() {
+    for (name, format) in [("old", "{n}"), ("new", "{na}"), ("both", "{{{n}}} {na:?}")] {
+        compare(name,&r#"pub fn f(x:i32)->i32{let n:i32=x;let na:i32=n+1;if na>0{panic!("FORMAT")}else{na}}"#.replace("FORMAT",format),
+            r#"let err=std::panic::catch_unwind(||f(1)).unwrap_err();println!("{}",err.downcast_ref::<String>().unwrap());"#);
+    }
+    compare(
+        "moved",
+        r#"pub fn f(x:String)->String{let y=x.clone();if y.is_empty(){panic!("empty {x}")}else{y}}"#,
+        r#"let err=std::panic::catch_unwind(||f(String::new())).unwrap_err();println!("{}",err.downcast_ref::<String>().unwrap());"#,
+    );
+}
+
+#[test]
+fn annotated_destructuring_and_owned_match_source() {
+    compare(
+        "tuple",
+        "pub fn f(x:(String,i32))->i32{let (s,n):(String,i32)=x;n}",
+        r#"println!("{}",f(("abc".into(),3)));"#,
+    );
+    compare("owned_source","#[derive(Clone)]pub enum T{A(i32),B(Box<T>)} pub fn f(xs:T)->(T,T){match xs.clone(){T::A(_)=>(xs.clone(),xs),T::B(p)=>(*p,xs)}}",
+        r#"let (a,b)=f(T::A(1));if let (T::A(x),T::A(y))=(a,b){println!("{x} {y}")}"#);
+}
+
+#[test]
+fn user_defined_clone_is_observable_across_a_generic_call() {
+    compare_raw("observable","pub struct S(pub i32); impl Clone for S {fn clone(&self)->Self{S(self.0+1)}} pub fn dup<T:Clone>(x:T)->T {x.clone()} pub fn f(x:S)->i32{dup(x).0}",
+        r#"println!("{}",f(S(1)));"#,1);
+}
+
+#[test]
+fn clone_audit_accounts_for_payloads_and_specializations() {
+    let pkg=optimize(input("#[derive(Clone)] pub enum T{A(String),B(String)} pub fn f(x:T)->String {match x{T::A(s)=>s.clone(),T::B(s)=>s.clone()}} fn id<T:Clone>(x:T)->T{x.clone()} pub fn g(x:u32)->u32{id(x)}"),Options::default()).unwrap();
+    assert_eq!(pkg.files[0].raw, 0);
+    assert!(!pkg.files[0].source.contains("id_copy"));
+    let audit = &pkg.report["clone_audit"];
+    assert_eq!(audit["before"], 3);
+    assert_eq!(audit["after"], 1);
+    assert_eq!(pkg.files[0].source.matches(".clone()").count(), 1);
+    let mut total = 3;
+    for stage in audit["stages"].as_array().unwrap() {
+        total += stage["net_added_by_function"].as_i64().unwrap()
+            - stage["net_removed_by_function"].as_i64().unwrap();
+    }
+    assert_eq!(total, 1);
 }

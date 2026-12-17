@@ -125,7 +125,7 @@ fn copy_specializations_are_reachable_and_respect_the_switch() {
 #[test]
 fn direct_crate_api_preserves_paths_and_uses_the_shared_symbol_table() {
     use rustlight::{
-        Bytes::List, parser::parse_crate, printer::print_crate, RustLight::Option as Opt,
+        parser::parse_crate, printer::print_crate, Bytes::List, RustLight::Option as Opt,
     };
     let sources = List::cons(
         (List::nil(), List::literal(b"pub mod other;")),
@@ -298,6 +298,19 @@ fn inferred_constructor_arguments_reach_tuple_result_bindings() {
         },_=>L::Nil}}";
     let result = only(
         source,
+        Options {
+            disable_borrow: true,
+            ..Options::default()
+        },
+    );
+    // Unrestricted public A can implement Clone with observable effects.
+    assert!(
+        result.contains("t.clone()") && result.contains("h.clone()"),
+        "{result}"
+    );
+    let concrete = source.replace("walk<A:Clone>(l:L<A>)->L<A>", "walk(l:L<i32>)->L<i32>");
+    let result = only(
+        &concrete,
         Options {
             disable_borrow: true,
             ..Options::default()

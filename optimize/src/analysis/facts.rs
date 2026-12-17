@@ -176,3 +176,23 @@ impl BodyFacts {
         facts
     }
 }
+
+/// Rust format strings can read bindings that are absent from EVar.
+/// Escaped braces are literals. Keep all local names and moves intact when
+/// there is a replacement field, including width and precision captures.
+pub fn format_captures(FnDecl::FnDecl(_, _, _, body): &FnDecl) -> bool {
+    let mut capture = false;
+    inspect(&tree(Ekind::EBlock(body.clone())), |e| {
+        if let Ekind::EPanic(Opt::Some(MacroStringLiteral::MacroStringLiteral(_, bytes))) = kind(e)
+        {
+            let mut chars = vec(bytes.clone()).into_iter();
+            while let Some(ch) = chars.next() {
+                if ch == b'{' && chars.next() != Some(b'{') {
+                    capture = true;
+                    break;
+                }
+            }
+        }
+    });
+    capture
+}

@@ -1,5 +1,8 @@
 use crate::{analysis::*, transform::*};
 pub fn mutation(f: &mut FnDecl, c: &Context) -> usize {
+    if c.shadowed_type(f) || format_captures(f) {
+        return 0;
+    }
     let facts = BodyFacts::new(f, c);
     let FnDecl::FnDecl(_, _, _, b) = f;
     let mut pass = Mutation {

@@ -1,9 +1,5 @@
 //! Traversal of the generated nodes. Lists are persistent in the export.
-pub use rustlight::{
-    Bytes::List,
-    ast::*,
-    RustLight::Option as Opt,
-};
+pub use rustlight::{ast::*, Bytes::List, RustLight::Option as Opt};
 pub use std::collections::{BTreeMap, BTreeSet};
 
 pub use rustlight::ast::PathRef as AstPath;

@@ -27,7 +27,7 @@ pub(super) fn analysis(mods: &mut Modules, s: &Symbols, index: &Index) -> Vec<se
                     );
                 }
             });
-            report.push(serde_json::json!({"function":qname(m,s.name(*n)),"calls":calls,"bindings_read":bindings.into_values().collect::<Vec<_>>()}));
+            report.push(serde_json::json!({"function":qname(m,s.name(*n)),"shadowed_type":c.shadowed_type(f),"implicit_format_reads":format_captures(f),"calls":calls,"bindings_read":bindings.into_values().collect::<Vec<_>>()}));
         })
     });
     report
@@ -36,11 +36,15 @@ pub(super) fn analysis(mods: &mut Modules, s: &Symbols, index: &Index) -> Vec<se
 type Counts = BTreeMap<String, usize>;
 fn counts(mods: &mut Modules, s: &Symbols) -> Counts {
     let mut result = Counts::new();
-    scopes(mods, s, |m, items| functions(items, |f| {
-        let FnDecl::FnDecl(_,_,FnSig::FnSig(n,..),b) = f;
-        let count = result.entry(qname(m,s.name(*n))).or_default();
-        inspect(&tree(Ekind::EBlock(b.clone())), |e| *count += usize::from(clone_of(e).is_some()));
-    }));
+    scopes(mods, s, |m, items| {
+        functions(items, |f| {
+            let FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), b) = f;
+            let count = result.entry(qname(m, s.name(*n))).or_default();
+            inspect(&tree(Ekind::EBlock(b.clone())), |e| {
+                *count += usize::from(clone_of(e).is_some())
+            });
+        })
+    });
     result
 }
 
@@ -52,30 +56,41 @@ pub(super) struct Audit {
     stages: Vec<serde_json::Value>,
 }
 impl Audit {
-    pub fn new(mods:&mut Modules, s:&Symbols) -> Self {
-        let previous=counts(mods,s);
-        Self { initial:previous.values().sum(), previous, stages:vec![] }
+    pub fn new(mods: &mut Modules, s: &Symbols) -> Self {
+        let previous = counts(mods, s);
+        Self {
+            initial: previous.values().sum(),
+            previous,
+            stages: vec![],
+        }
     }
-    pub fn record(&mut self, stage:&str, mods:&mut Modules, s:&Symbols) {
-        let current=counts(mods,s);
-        let mut added=0;
-        let mut removed=0;
-        let mut changes=Vec::new();
-        for key in self.previous.keys().chain(current.keys()).collect::<BTreeSet<_>>() {
-            let old=self.previous.get(key).copied().unwrap_or(0);
-            let new=current.get(key).copied().unwrap_or(0);
-            added+=new.saturating_sub(old);
-            removed+=old.saturating_sub(new);
-            if old!=new || self.previous.contains_key(key)!=current.contains_key(key) {
+    pub fn record(&mut self, stage: &str, mods: &mut Modules, s: &Symbols) {
+        let current = counts(mods, s);
+        let mut added = 0;
+        let mut removed = 0;
+        let mut changes = Vec::new();
+        for key in self
+            .previous
+            .keys()
+            .chain(current.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            let old = self.previous.get(key).copied().unwrap_or(0);
+            let new = current.get(key).copied().unwrap_or(0);
+            added += new.saturating_sub(old);
+            removed += old.saturating_sub(new);
+            if old != new || self.previous.contains_key(key) != current.contains_key(key) {
                 changes.push(serde_json::json!({"function":key,"before":old,"after":new,
                     "created":!self.previous.contains_key(key),"deleted":!current.contains_key(key)}));
             }
         }
-        self.stages.push(serde_json::json!({"pass":stage,"net_added_by_function":added,
-            "net_removed_by_function":removed,"changes":changes}));
-        self.previous=current;
+        self.stages.push(
+            serde_json::json!({"pass":stage,"net_added_by_function":added,
+            "net_removed_by_function":removed,"changes":changes}),
+        );
+        self.previous = current;
     }
-    pub fn finish(self)->serde_json::Value {
+    pub fn finish(self) -> serde_json::Value {
         serde_json::json!({"scope":"parsed functions", "before":self.initial,
             "after":self.previous.values().sum::<usize>(), "stages":self.stages})
     }

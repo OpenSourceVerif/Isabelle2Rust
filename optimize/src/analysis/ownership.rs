@@ -40,5 +40,4 @@ impl Ownership<'_, '_> {
             Some(_) => Move,
         }
     }
-
 }

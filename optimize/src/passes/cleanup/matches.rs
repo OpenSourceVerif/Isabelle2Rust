@@ -147,12 +147,34 @@ fn fuse(outer: &Pat, body: &Expr) -> Option<Vec<Arm>> {
         return None;
     };
     let binding_id = local(scrutinee)?;
-    if !ids(outer).contains(&binding_id) {
+    // Replacing a plain binding is valid only if the original constraints
+    // survive. In particular, PAt also binds a name but is not a PVar.
+    let mut plain = 0;
+    let mut ambiguous = false;
+    let mut names = BTreeSet::new();
+    pat_each(&mut outer.clone(), &mut |p| {
+        if matches!(p, Pat::PAt(..) | Pat::PRef(..) | Pat::POr(..)) {
+            ambiguous = true;
+        }
+        if let Some((name, id)) = bound_name(p) {
+            if id == binding_id && matches!(p, Pat::PVar(Mut::Shared, _)) {
+                plain += 1;
+            } else {
+                names.insert(name);
+            }
+        }
+    });
+    if ambiguous || plain != 1 {
         return None;
     }
     let mut merged = vec(*arms.clone());
     for Arm::Arm(inner, guard, body) in &mut merged {
-        if uses(body).contains(&binding_id)
+        let mut collision = false;
+        pat_each(inner, &mut |p| {
+            collision |= bound_name(p).is_some_and(|(name, _)| names.contains(&name));
+        });
+        if collision
+            || uses(body).contains(&binding_id)
             || matches!(guard.as_ref(),Opt::Some(g) if uses(g).contains(&binding_id))
         {
             return None;
@@ -221,6 +243,9 @@ pub fn matches(mods: &mut Modules, s: &Symbols, index: &Index) {
             index,
         };
         functions(items, |f| {
+            if c.shadowed_type(f) || format_captures(f) {
+                return;
+            }
             let facts = BodyFacts::new(f, &c);
             let FnDecl::FnDecl(_, _, _, b) = f;
             Match { c: &c, facts }.block(b);

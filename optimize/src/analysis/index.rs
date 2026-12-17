@@ -10,6 +10,7 @@ pub struct Data {
 }
 #[derive(Default)]
 pub struct Index {
+    pub specialized: BTreeMap<String, BTreeSet<u64>>,
     modules: BTreeSet<String>,
     pub data: BTreeMap<String, Data>,
     pub funcs: BTreeMap<String, FnSig>,

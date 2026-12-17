@@ -19,7 +19,6 @@ struct Rewrite<'a, 'b> {
     trial_matches: bool,
     local_closure: bool,
     called_only: &'a BTreeSet<u64>,
-    families: BTreeSet<String>,
     generic_clone: BTreeSet<u64>,
     generic_copy: BTreeSet<u64>,
     modes: &'a Modes,
@@ -71,14 +70,7 @@ impl Rewrite<'_, '_> {
             self.safe = false;
             return;
         }
-        if need == Need::Consume
-            || (need == Need::Return
-                && (self.roots.contains(&id)
-                    || self
-                        .c
-                        .ty_name(t)
-                        .is_some_and(|k| self.families.contains(&k))))
-        {
+        if matches!(need, Need::Consume | Need::Return) {
             self.costly = true;
         }
         *e = cloned(tree(Ekind::EUnOp(Uop::OpDeref, Box::new(e.clone()))));
@@ -93,6 +85,16 @@ impl Rewrite<'_, '_> {
             return;
         }
         if need == Need::Shared {
+            if let Ekind::EUnOp(Uop::OpDeref, base) = kind(e) {
+                if local(base).is_some_and(|id| {
+                    self.shared.contains(&id)
+                        && matches!(self.facts.types.get(&id), Some(Ty::TyBox(_)))
+                }) {
+                    // Reborrow the pointee directly, without a temporary owned tree.
+                    *e = borrowed(tree(Ekind::EUnOp(Uop::OpDeref, Box::new(e.clone()))));
+                    return;
+                }
+            }
             if let Some(x) = clone_of(e) {
                 if infer(x, &self.facts.types, self.c).is_some_and(|t| {
                     !matches!(t, Ty::TyRef(..)) && self.c.transparent_clone(&t, &self.generic_clone)
@@ -112,6 +114,18 @@ impl Rewrite<'_, '_> {
         if let Some(x) = clone_of(e) {
             if let Some(id) = local(x) {
                 if self.shared.contains(&id) {
+                    if !self
+                        .facts
+                        .types
+                        .get(&id)
+                        .is_some_and(|t| self.c.transparent_clone(t, &self.generic_clone))
+                    {
+                        if self.roots.contains(&id) {
+                            self.costly = true;
+                        }
+                        *e = cloned(tree(Ekind::EUnOp(Uop::OpDeref, Box::new(x.clone()))));
+                        return;
+                    }
                     let mut base = x.clone();
                     self.materialize(&mut base, Need::Value, id);
                     *e = base;
@@ -217,7 +231,13 @@ impl Rewrite<'_, '_> {
                     .or_else(|| clone_of(x).and_then(local))
                     .or(boxed_origin);
                 if self.trial_matches
-                    && source.is_some_and(|id| !self.shared.contains(&id))
+                    && source.is_some_and(|id| {
+                        !self.shared.contains(&id)
+                            && vec(*arms.clone()).iter().all(|Arm::Arm(_, g, y)| {
+                                !uses(y).contains(&id)
+                                    && !matches!(g.as_ref(),Opt::Some(g) if uses(g).contains(&id))
+                            })
+                    })
                     && clone_of(x).is_some()
                 {
                     let id = source.unwrap();
@@ -358,7 +378,7 @@ impl Rewrite<'_, '_> {
                     } else if self.cloneable(&t)
                         && self.c.transparent_clone(&t, &self.generic_clone)
                     {
-                        if need == Need::Consume {
+                        if matches!(need, Need::Consume | Need::Return) {
                             self.costly = true;
                         }
                         *e = cloned(value);
@@ -452,7 +472,7 @@ impl Rewrite<'_, '_> {
                     }
                     if binding(p).is_none() && local(e).is_some_and(|id| self.shared.contains(&id))
                     {
-                        if pattern_has_ref(p) {
+                        if pattern_has_ref(p) || matches!(annotation, Opt::Some(_)) {
                             self.safe = false;
                         }
                         self.shared.extend(ids(p));
@@ -523,6 +543,9 @@ fn transform(
     names: &BTreeMap<String, Vec<u64>>,
     prefer: bool,
 ) -> bool {
+    if c.shadowed_type(f) || format_captures(f) {
+        return selected.is_empty();
+    }
     let facts = &body.facts;
     let FnDecl::FnDecl(_, _, sig, b) = f;
     let FnSig::FnSig(_, _, args, _, _) = sig;
@@ -532,20 +555,15 @@ fn transform(
         .filter(|(i, _)| selected.contains(i))
         .filter_map(|(_, (p, _))| binding(p).map(|(_, id)| id))
         .collect();
-    let families = roots
-        .iter()
-        .filter_map(|i| facts.types.get(i).and_then(|t| c.ty_name(t)))
-        .collect();
     let mut r = Rewrite {
         c,
         facts,
         trial_matches: true,
         local_closure: false,
         called_only: &body.called_only,
-        families,
         shared: roots.clone(),
         roots,
-        generic_clone: c.parameters(sig, "Clone"),
+        generic_clone: c.transparent_params(sig),
         generic_copy: c.parameters(sig, "Copy"),
         modes,
         names,
@@ -593,8 +611,10 @@ fn solve(mods: &mut Modules, s: &Symbols, index: &Index, prefer: bool) -> (Modes
                 let FnDecl::FnDecl(_, _, sig, _) = &f;
                 let copy_params = c.parameters(sig, "Copy");
                 let forwarded = index.funcs.contains_key(&format!("{key}_borrowed"));
-                let named =
-                    !forwarded && vec(args.clone()).iter().all(|(p, _)| binding(p).is_some());
+                let named = !c.shadowed_type(&f)
+                    && !format_captures(&f)
+                    && !forwarded
+                    && vec(args.clone()).iter().all(|(p, _)| binding(p).is_some());
                 let mut inspected = BTreeSet::new();
                 let FnDecl::FnDecl(_, _, _, body) = &f;
                 inspect(&tree(Ekind::EBlock(body.clone())), |e| {

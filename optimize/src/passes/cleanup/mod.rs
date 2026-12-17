@@ -281,6 +281,9 @@ pub fn finish(mods: &mut Modules, s: &mut Symbols, index: &Index, options: Optio
             index,
         };
         let clean = |f: &mut FnDecl| {
+            if c.shadowed_type(f) || format_captures(f) {
+                return;
+            }
             LocalCleanup {
                 context: &c,
                 options,
@@ -291,7 +294,9 @@ pub fn finish(mods: &mut Modules, s: &mut Symbols, index: &Index, options: Optio
         each(items, |item| match item {
             Item::IFn(f) => {
                 clean(f);
-                bounds(f, s);
+                if !c.shadowed_type(f) && !format_captures(f) {
+                    bounds(f, s);
+                }
             }
             Item::IImpl(_, _, _, _, _, fs) => each(fs, clean),
             _ => (),

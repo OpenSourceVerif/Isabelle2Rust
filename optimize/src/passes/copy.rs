@@ -152,6 +152,12 @@ fn infer_requirements(mods: &mut Modules, s: &Symbols, index: &Index) -> Require
                     symbols: s,
                     index,
                 };
+                let Blk::Body(statements, tail) = b.as_ref();
+                let identity = statements.clone().pop().is_none()
+                    && matches!(tail.as_ref(),Opt::Some(e) if clone_of(e).and_then(local).is_some());
+                if identity || c.shadowed_type(&f) || format_captures(&f) {
+                    continue;
+                }
                 let available = c.parameters(sig, "Clone");
                 let already = c.parameters(sig, "Copy");
                 let facts = BodyFacts::new(&f, &c);
@@ -222,6 +228,11 @@ fn specialize(
     req: Requirements,
 ) {
     let copy = s.intern("Copy");
+    for (name, params) in &req {
+        index
+            .specialized
+            .insert(format!("{name}_copy"), params.clone());
+    }
     let mut names = BTreeMap::new();
     for k in req.keys() {
         let mut p: Vec<_> = k.split("::").map(|n| s.intern(n)).collect();
@@ -232,9 +243,12 @@ fn specialize(
         let mut result = Vec::new();
         for it in take(items) {
             if let Item::IFn(mut f) = it.clone() {
-                let FnDecl::FnDecl(_, _, FnSig::FnSig(n, gs, ..), _) = &mut f;
+                let FnDecl::FnDecl(_, vis, FnSig::FnSig(n, gs, ..), _) = &mut f;
                 let key = qname(m, s.name(*n));
                 if let Some(needs) = req.get(&key) {
+                    if matches!(vis, Vis::Pub) {
+                        *vis = Vis::PubCrate;
+                    }
                     *n = *names[&key].last().unwrap();
                     each(gs, |g| {
                         if let Gparam::GPType(n, bs) = g {
@@ -271,10 +285,12 @@ fn specialize(
                     if let Some(required) = self.req.get(&k) {
                         let sub =
                             type_args(&self.c.index.funcs[&k], f, ts, args, &self.facts, &self.c);
-                        if required
-                            .iter()
-                            .all(|p| sub.get(p).is_some_and(|t| self.c.is_copy(t, &self.params)))
-                        {
+                        if required.iter().all(|p| {
+                            sub.get(p).is_some_and(|t| {
+                                self.c.is_copy(t, &self.params)
+                                    && self.c.transparent_clone(t, &self.params)
+                            })
+                        }) {
                             let explicit = match kind(f) {
                                 Ekind::EPath(_, tys) => tys.clone(),
                                 _ => List::nil(),
@@ -296,9 +312,12 @@ fn specialize(
                 symbols: s,
                 index,
             };
+            if c.shadowed_type(f) {
+                return;
+            }
             let facts = BodyFacts::new(f, &c);
             let FnDecl::FnDecl(_, _, sig, b) = f;
-            let params = c.parameters(sig, "Copy");
+            let params = c.transparent_params(sig);
             let FnSig::FnSig(n, ..) = sig;
             let mut calls = Calls {
                 c,

@@ -5,20 +5,21 @@ pub fn last_use(
     copy: bool,
     move_last: bool,
 ) -> (usize, Vec<serde_json::Value>) {
+    if c.shadowed_type(f) || format_captures(f) {
+        return (0, Vec::new());
+    }
     let facts = BodyFacts::new(f, c);
     let FnDecl::FnDecl(_, _, sig, b) = f;
-    let mut pass = Liveness { policy: Ownership {
-        facts: &facts,
-        c,
-        copy_params: c.parameters(sig, "Copy"),
-        clone_params: c
-            .parameters(sig, "Clone")
-            .union(&c.parameters(sig, "Copy"))
-            .copied()
-            .collect(),
-        copy,
-        move_last,
-        }, removed: 0,
+    let mut pass = Liveness {
+        policy: Ownership {
+            facts: &facts,
+            c,
+            copy_params: c.parameters(sig, "Copy"),
+            clone_params: c.transparent_params(sig),
+            copy,
+            move_last,
+        },
+        removed: 0,
         reads: Vec::new(),
     };
     pass.block(b, &mut BTreeSet::new(), true);
@@ -81,7 +82,11 @@ impl Liveness<'_, '_> {
             if !fresh
                 || !self.policy.move_last
                 || !infer(x, &self.policy.facts.types, self.policy.c).is_some_and(|t| {
-                    !matches!(t, Ty::TyRef(..)) && self.policy.c.transparent_clone(&t, &self.policy.clone_params)
+                    !matches!(t, Ty::TyRef(..))
+                        && self
+                            .policy
+                            .c
+                            .transparent_clone(&t, &self.policy.clone_params)
                 })
             {
                 break;
@@ -94,7 +99,8 @@ impl Liveness<'_, '_> {
         let receiver = clone_of(e).and_then(local);
         if let Some(id) = receiver {
             let protected = self.policy.facts.persistent_loans.contains(&id)
-                || self.policy
+                || self
+                    .policy
                     .facts
                     .local_loans
                     .get(&id)
