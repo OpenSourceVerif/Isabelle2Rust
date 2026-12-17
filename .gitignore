@@ -32,7 +32,6 @@ test/x64/x64-validation/4-x64-stepper-c/ptrace_exec
 test/x64/x64-validation/5-exec-semantics/exec
 **/stage1
 **/stage2
-!/optimize/src/stage2/
 test/sbpf/theory/performance/
 test/x64/theory/performance/
 evaluation/.work/
