@@ -1,4 +1,4 @@
-.PHONY: test acceptance bootstrap
+.PHONY: test acceptance bootstrap bootstrap-from-theories
 
 test:
 	cargo +1.94.0 test --all-targets --locked --offline
@@ -10,3 +10,7 @@ acceptance:
 bootstrap:
 	@test -n "$(WORK)" || { echo 'usage: make bootstrap WORK=/path/to/new-directory'; exit 1; }
 	python3 ../scripts/bootstrap-stage2.py "$(WORK)"
+
+bootstrap-from-theories:
+	@test -n "$(WORK)" || { echo 'usage: make bootstrap-from-theories WORK=/path/to/new-directory'; exit 1; }
+	python3 ../scripts/bootstrap-stage2.py "$(WORK)" --from-theories

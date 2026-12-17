@@ -70,7 +70,7 @@ flowchart LR
 
 ## 构建与使用
 
-从工作区根目录执行。工具链使用 Rust 1.94.0。前端来自 RustLightAST/rustlight-theories 的根包，重建方式见相邻仓库的 EXPORT.md。示例输入可换成任一 Stage 1 输出包。
+从三个配套仓库的父目录执行，例如 branches/stage2。工具链使用 Rust 1.94.0。前端来自 RustLightAST/rustlight-theories 的根包，重建方式见相邻仓库的 EXPORT.md。示例输入可换成任一 Stage 1 输出包。
 
 ```sh
 make -C Isabelle2Rust oa-frontend
@@ -98,7 +98,7 @@ cargo +1.94.0 check --offline --manifest-path /tmp/oa-tree/Cargo.toml
 
 ## 自举
 
-正常构建只需要 R0。R0 是 Stage 1 生成的前端，编译出的优化器称为 O0。在 Isabelle2Rust 下运行下面的脚本，目录必须尚未创建。脚本读取相邻 RustLightOA 的固定样例，可重复用 --package 参数加入其他 Stage 1 包。
+正常构建使用相邻 RustLightAST 根包中经过优化的 R1，编译出的优化器称为 O1。自举从 RustLightAST/stage1 中独立保留的 R0 开始，先编译 O0，再由 O0 生成 R1。在 Isabelle2Rust 下运行下面的脚本，目录必须尚未创建。脚本读取相邻 RustLightOA 的固定样例，可重复用 --package 参数加入其他 Stage 1 包。
 
 ```sh
 python3 scripts/bootstrap-stage2.py /tmp/stage2-bootstrap
@@ -109,4 +109,6 @@ python3 optimize/tests/acceptance.py --binary /tmp/stage2-bootstrap/O1/target/re
 2. 同一份优化器源码以 R1 为依赖编译成 O1。各轮使用独立 Cargo 目标目录，检查依赖文件和源码哈希。O1 再次优化 R0，结果必须与 R1 相同。
 3. O1 处理手写优化器。与只解析再打印的结果相比，记录额外改写。候选 O2 使用完整清单、锁文件和 R1 编译，参与相同的测试。输出保存在指定目录，不覆盖两个仓库的源码。
 
-各轮命令、耗时和退出码见 commands.jsonl。verified.json 仅在全部对照通过后生成。实际采用的版本和选择依据见[验收](ACCEPTANCE.md)。
+常规自举逐文件比对 O1/RustLightAST 和正式根包。使用 `make -C optimize bootstrap-from-theories WORK=/tmp/stage2-full` 可先从理论直接导出并核对 R0，再运行相同检查。更新导出时，脚本的 `--from-theories --candidate` 组合在新目录生成两套候选包，发布步骤见相邻 RustLightAST 的 EXPORT.md。
+
+各轮命令、耗时和退出码见 commands.jsonl。verified.json 仅在全部对照通过后生成。clone 数量和计时单独记录，不作为自举通过条件。

@@ -184,7 +184,7 @@ gen:
 
 .PHONY: oa-frontend
 oa-frontend:
-	@cd "$(dir $(OA_MANIFEST))" && shasum -a 256 -c SHA256SUMS
+	@cd "$(dir $(OA_MANIFEST))" && shasum -a 256 -c SHA256SUMS && cmp src/ast.rs stage1/src/ast.rs
 
 # opt: optimize every stage1 Rust export into stage2/<theory>/<export>/, then build it
 # Usage: make opt DIR=<dir> Name=<theory>   (single)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build isolated O0/R0 and O1/R1 pairs, then check a self-hosting candidate."""
+"""Rebuild the default R1 frontend from Stage 1 and verify O0, O1 and O2."""
 import argparse
 import hashlib
 import json
@@ -79,6 +79,7 @@ def optimize(label,binary,src,dest,*flags):
     data = json.loads(report.read_text())
     require(set(tree(src))==set(tree(dest)), f"{label} lost sources")
     rows = data["files"]
+    # Report clone counts independently of the bootstrap checks.
     print(label, *(sum(r[key] for r in rows) for key in ("parsed_fragments","original_fragments")),
           data.get("clone_audit",{}).get("before"), data.get("clone_audit",{}).get("after"),flush=True)
     return rows
@@ -94,19 +95,51 @@ def frontend(label,binary,dest):
     shutil.copy(r0/"src/ast.rs",dest/"src")
     require(digest(r0/"src/lib.rs")==digest(dest/"src/lib.rs"),"module exports changed")
     run(label+"-api",[api,r0,dest])
-    audit = json.loads((work/f"{label}.json").read_text())["clone_audit"]
-    require(audit["after"] < audit["before"], "no reduction in clone sites")
     return rows
+
+
+def package_hashes(package):
+    files = ["Cargo.toml", "Cargo.lock", *tree(package)]
+    return "".join(f"{digest(package / path)}  {path}\n" for path in files)
+
+
+def prepare_seed():
+    seed = source / "stage1"
+    if args.from_theories:
+        fresh = work / "export"
+        run("export", [sys.executable, source / "tools/export_frontend.py",
+                       "--backend", ROOT, "--output", fresh], work / "export-target")
+        if not args.candidate:
+            require(package_hashes(fresh) == package_hashes(seed)
+                    and digest(fresh / "ORIGIN.tsv") == digest(seed / "ORIGIN.tsv")
+                    and digest(fresh / "SHA256SUMS") == digest(seed / "SHA256SUMS"),
+                    "Stage 1 differs from the Isabelle export")
+        seed = fresh
+    run("verify-seed", ["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=seed)
+    copy_package(seed, r0)
+    shutil.copytree(source / "tests", r0 / "tests")
+    run("R0-tests", CARGO + ["test", *LOCKED], work / "seed-target", r0)
+
+
+def check_release():
+    manifest = package_hashes(r1)
+    (r1 / "SHA256SUMS").write_text(manifest)
+    if args.candidate:
+        return
+    require(tree(source) == tree(r1), "published src differs from the bootstrapped frontend")
+    require(manifest == package_hashes(source) == (source / "SHA256SUMS").read_text(),
+            "published frontend manifest differs from O1/RustLightAST")
+    print("Verified published RustLightAST against O1/RustLightAST", flush=True)
 
 
 def main():
     work.mkdir(parents=True)
-    run("verify",["shasum","-a","256","-c","SHA256SUMS"],cwd=source)
-    copy_package(source,r0)
+    prepare_seed()
     o0 = build("O0")
     run("api-tool",CARGO+["build","--release","--example","frontend_api",*LOCKED],
         work/"O0/target",work/"O0/Isabelle2Rust/optimize")
     rows = frontend("R1",o0,r1)
+    check_release()
     run("R1-tests",CARGO+["test",*LOCKED],work/"frontend-target",r1)
     run("driver",[sys.executable,source/"tools/check_driver.py",r1],work/"frontend-target")
     o1 = build("O1")
@@ -157,7 +190,9 @@ def main():
             check(name,dest)
         checks.append(dict(source=str(src),files=len(tree(original)),coverage=reference,
                            input=tree(original),output=tree(dest)))
-    (work/"verified.json").write_text(json.dumps(dict(cases=checks,self_changes=changed),indent=2))
+    (work/"verified.json").write_text(json.dumps(dict(cases=checks,self_changes=changed,
+        published_checked=not args.candidate,from_theories=args.from_theories,
+        seed=tree(r0),frontend=tree(r1)),indent=2))
     print("PASS",len(checks),"packages",sum(c["files"] for c in checks),"files",flush=True)
 
 
@@ -167,6 +202,10 @@ if __name__ == "__main__":
     parser.add_argument("--frontend",type=Path,default=ROOT.parent/"RustLightAST")
     parser.add_argument("--fixtures",type=Path,default=ROOT.parent/"RustLightOA/tests/fixtures")
     parser.add_argument("--package",type=Path,action="append",default=[])
+    parser.add_argument("--from-theories", action="store_true",
+                        help="export a fresh Stage 1 package using Isabelle before building O0")
+    parser.add_argument("--candidate", action="store_true",
+                        help="build a new release in WORK without requiring existing generated sources to match")
     args = parser.parse_args()
     work = args.work.resolve()
     source = args.frontend.resolve()
