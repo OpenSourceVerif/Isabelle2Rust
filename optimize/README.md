@@ -96,6 +96,16 @@ cargo +1.94.0 check --offline --manifest-path /tmp/oa-tree/Cargo.toml
 
 需要从包外多次查看同一个输入时，使用导出包提供的公开借用入口，例如 `ftree_all_borrowed(&tree)`。原按值入口仍可用，适合调用者已经拥有输入且可以交出所有权的情形。两种入口的测量和真实解释器的验收见[性能复核](ACCEPTANCE.md#2026-12-04-生成代码的运行时复核)。
 
+## 输出排版
+
+`cargo-opt` 写出 Rust 文件时，先用 RustLight Printer 打印，再将连续的已解析片段交给 Rust 1.94.0 的 `rustfmt`。工具链文件已声明 rustfmt 组件。缺少组件时可执行 `rustup component add rustfmt --toolchain 1.94.0`。排版失败时命令报错，在整个包排版成功后才开始写入源码。
+
+- [打印与原文拼接](src/frontend/print.rs) 按原始顺序保留无法解析的片段。标记为原文的整个模块保持字节一致。
+- [排版实现](src/frontend/format.rs) 通过 Rust 词法单元定位可换行的位置，为深层嵌套的表达式预留换行。rustfmt 从标准输入读取，使用固定配置，不扫描子模块，不重排导入和模块。
+- `--roundtrip` 在格式化之前检查 Printer 输出能否由 Parser 重新读入。最终磁盘源码另做编译和回归检查。`--analysis-only` 跳过排版。
+- 库调用 `stage2::emit` 与命令行共用排版路径。内存接口 `stage2::optimize`、`stage2::roundtrip` 和 `stage2::optimize_crate` 保持原行为，无需运行外部工具。
+- 自举时沿用 Stage 1 的 `ast.rs`。重新发布前端时使用自举命令，保留这些原始文件并同步更新校验值。
+
 ## 自举
 
 正常构建使用相邻 RustLightAST 根包中经过优化的 R1，编译出的优化器称为 O1。自举从 RustLightAST/stage1 中独立保留的 R0 开始，先编译 O0，再由 O0 生成 R1。在 Isabelle2Rust 下运行下面的脚本，目录必须尚未创建。脚本读取相邻 RustLightOA 的固定样例，可重复用 --package 参数加入其他 Stage 1 包。

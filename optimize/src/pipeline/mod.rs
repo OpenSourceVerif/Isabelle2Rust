@@ -5,17 +5,21 @@ mod report;
 pub use options::Options;
 use report::analysis;
 pub fn optimize(sources: Vec<Source>, options: Options) -> Result<ResultPackage, String> {
-    run(sources, Some(options))
+    run(sources, Some(options), false)
 }
 /// Print and reparse editable fragments, without analysis or rewriting.
 pub fn roundtrip(sources: Vec<Source>) -> Result<ResultPackage, String> {
-    run(sources, None)
+    run(sources, None, false)
 }
-fn run(sources: Vec<Source>, options: Option<Options>) -> Result<ResultPackage, String> {
+/// Emit a formatted package for disk. None selects the roundtrip path.
+pub fn emit(sources: Vec<Source>, options: Option<Options>) -> Result<ResultPackage, String> {
+    run(sources, options, true)
+}
+fn run(sources: Vec<Source>, options: Option<Options>, format: bool) -> Result<ResultPackage, String> {
     std::thread::Builder::new()
         .name("rustlight-stage2".into())
         .stack_size(256 * 1024 * 1024)
-        .spawn(move || optimize_package(sources, options))
+        .spawn(move || optimize_package(sources, options, format))
         .map_err(|e| e.to_string())?
         .join()
         .map_err(|_| "Stage 2 worker panicked".to_owned())?
@@ -23,6 +27,7 @@ fn run(sources: Vec<Source>, options: Option<Options>) -> Result<ResultPackage, 
 fn optimize_package(
     sources: Vec<Source>,
     options: Option<Options>,
+    format: bool,
 ) -> Result<ResultPackage, String> {
     let ParsedPackage {
         mut mods,
@@ -37,6 +42,7 @@ fn optimize_package(
             s,
             serde_json::json!({"mode":"roundtrip"}),
             true,
+            format,
         );
     };
     let mut index = build_index(&mut mods, &s, raw);
@@ -51,7 +57,7 @@ fn optimize_package(
             report,
         });
     }
-    render(layout, mods, s, report, false)
+    render(layout, mods, s, report, false, format)
 }
 fn pipeline(
     mods: &mut Modules,

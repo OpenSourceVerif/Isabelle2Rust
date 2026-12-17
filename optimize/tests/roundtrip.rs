@@ -234,3 +234,23 @@ fn diagnostics_do_not_change_rewrites() {
     );
     assert!(!locked.files[0].source.contains("Copy"));
 }
+
+#[test]
+fn disk_output_formats_only_the_generated_runs() {
+    use isabelle2rust_optimize::stage2::emit;
+    let raw = "macro_rules! untouched { () => {  123  } }";
+    let text = format!("pub fn a()->bool{{true}}\n{raw}\npub fn b()->bool{{false}}");
+    let opaque = "// @isabelle2rust:raw_code_module\r\npub fn opaque() {{   }}  \r\n";
+    for mode in [None, Some(Options::default())] {
+        let mut sources = input(&text);
+        sources.push(Source { module: "crate::opaque".into(), source: opaque.into() });
+        let package = emit(sources, mode).unwrap();
+        let file = &package.files[0];
+        assert_eq!((file.parsed, file.raw), (2, 1));
+        assert!(file.source.contains("pub fn a() -> bool {\n    true\n}"));
+        assert!(file.source.contains(raw));
+        assert!(file.source.contains("pub fn b() -> bool {\n    false\n}"));
+        assert_eq!(package.files[1].source, opaque);
+        syn::parse_file(&file.source).unwrap();
+    }
+}

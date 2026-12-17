@@ -240,18 +240,12 @@ fn write_optimized_sources(
             source,
         });
     }
-    let mut package = if roundtrip {
-        stage2::roundtrip(inputs)
-    } else {
-        stage2::optimize(
-            inputs,
-            stage2::Options {
-                keep_unused_copy,
-                omit_diagnostics: summary.analysis_report.is_none() && !pipeline.analysis_only,
-                ..pipeline
-            },
-        )
-    }?;
+    let options = (!roundtrip).then_some(stage2::Options {
+        keep_unused_copy,
+        omit_diagnostics: summary.analysis_report.is_none() && !pipeline.analysis_only,
+        ..pipeline
+    });
+    let mut package = stage2::emit(inputs, options)?;
     if let Some(rows) = package.report["files"].as_array_mut() {
         for (row, path) in rows.iter_mut().zip(&sources) {
             row["path"] = format!("src/{}", relative_to(path, source_root).display()).into();
