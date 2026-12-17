@@ -1,5 +1,7 @@
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
+    /// Skip optional diagnostic snapshots when only the printed files are used.
+    pub omit_diagnostics: bool,
     pub preserve_api: bool,
     pub analysis_only: bool,
     pub disable_copy: bool,

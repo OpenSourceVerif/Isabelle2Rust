@@ -94,13 +94,14 @@ def frontend(label,binary,dest):
     shutil.copy(r0/"src/ast.rs",dest/"src")
     require(digest(r0/"src/lib.rs")==digest(dest/"src/lib.rs"),"module exports changed")
     run(label+"-api",[api,r0,dest])
-    require(tree(r0)!=tree(dest),"frontend unchanged")
+    audit = json.loads((work/f"{label}.json").read_text())["clone_audit"]
+    require(audit["after"] < audit["before"], "no reduction in clone sites")
     return rows
 
 
 def main():
     work.mkdir(parents=True)
-    run("verify",["sha256sum","-c","SHA256SUMS"],cwd=source)
+    run("verify",["shasum","-a","256","-c","SHA256SUMS"],cwd=source)
     copy_package(source,r0)
     o0 = build("O0")
     run("api-tool",CARGO+["build","--release","--example","frontend_api",*LOCKED],
@@ -120,10 +121,15 @@ def main():
     new = work/"O2/Isabelle2Rust/optimize"
     optimize("self-plain",o1,hand,work/"self-plain","--roundtrip")
     optimize("self",o1,hand,new)
-    changed = [p for p,h in tree(new).items() if tree(work/"self-plain")[p]!=h]
+    plain_hashes = tree(work/"self-plain")
+    changed = [p for p,h in tree(new).items() if plain_hashes[p]!=h]
     print("self changes beyond roundtrip",changed,flush=True)
     copy_package(r1,work/"O2/RustLightAST")
     o2 = build("O2",True)
+    # The default CLI omits diagnostic snapshots. Verify that code too.
+    run("quiet",[o1,r0,"--preserve-api","--out-dir",work/"quiet"])
+    shutil.copy(r0/"src/ast.rs",work/"quiet/src")
+    require(tree(work/"quiet")==tree(r1),"report-dependent output")
     r3 = work/"self-replay"
     require(rows==frontend("self-replay",o2,r3) and tree(r1)==tree(r3),"self replay mismatch")
     checks = []

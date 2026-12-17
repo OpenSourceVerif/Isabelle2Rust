@@ -247,6 +247,7 @@ fn write_optimized_sources(
             inputs,
             stage2::Options {
                 keep_unused_copy,
+                omit_diagnostics: summary.analysis_report.is_none() && !pipeline.analysis_only,
                 ..pipeline
             },
         )

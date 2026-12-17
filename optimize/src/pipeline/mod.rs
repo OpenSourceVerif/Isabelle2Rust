@@ -62,7 +62,8 @@ fn pipeline(
     scopes(mods, s, |m, items| {
         top_functions(items, |f| Resolver::new(m, s, index).function(f))
     });
-    let analysis = analysis(mods, s, index);
+    let diagnose = options.analysis_only || !options.omit_diagnostics;
+    let analysis = diagnose.then(|| analysis(mods, s, index));
     if options.analysis_only {
         let mut records = Vec::new();
         scopes(mods, s, |m, items| {
@@ -77,6 +78,7 @@ fn pipeline(
                     &c,
                     !options.disable_copy,
                     !options.disable_last_use,
+                    diagnose,
                 );
                 let FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _) = f;
                 records.push(serde_json::json!({"function":qname(m,s.name(*n)),"clone_sites_reverse_order":reads}));
@@ -84,7 +86,7 @@ fn pipeline(
         });
         return Ok(serde_json::json!({"functions":analysis,"last_use":records}));
     }
-    let mut audit = report::Audit::new(mods, s);
+    let mut audit = report::Audit::new(mods, s, diagnose);
     if !options.disable_match_cleanup {
         cleanup::matches(mods, s, index);
     }
@@ -114,9 +116,17 @@ fn pipeline(
             index: index,
         };
         functions(items, |f| {
-            let (removed, reads) =
-                last_use::last_use(f, &c, !options.disable_copy, !options.disable_last_use);
+            let (removed, reads) = last_use::last_use(
+                f,
+                &c,
+                !options.disable_copy,
+                !options.disable_last_use,
+                diagnose,
+            );
             moves += removed;
+            if !diagnose {
+                return;
+            }
             let FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _) = f;
             last_use_report.push(serde_json::json!({"function":qname(m,s.name(*n)),"clone_sites_reverse_order":reads}));
         });
@@ -139,6 +149,9 @@ fn pipeline(
     audit.record("borrow", mods, s);
     cleanup::finish(mods, s, index, options);
     audit.record("cleanup", mods, s);
+    if !diagnose {
+        return Ok(serde_json::json!({}));
+    }
     Ok(
         serde_json::json!({"functions":analysis,"last_use":last_use_report,"mutations":mutations,"clone_audit":audit.finish(),"clones_removed":moves,"borrowed_parameters":borrowed}),
     )

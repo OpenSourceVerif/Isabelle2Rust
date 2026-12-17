@@ -201,3 +201,36 @@ fn clone_audit_accounts_for_payloads_and_specializations() {
     }
     assert_eq!(total, 1);
 }
+
+#[test]
+fn diagnostics_do_not_change_rewrites() {
+    let code="#[derive(Clone)]pub enum Tree { A(i32), B(Box<Tree>) } pub fn read(t:Tree)->i32 {match t {Tree::A(n)=>n,Tree::B(t)=>read(*t)}}";
+    let with = optimize(input(code), Options::default()).unwrap();
+    let without = optimize(
+        input(code),
+        Options {
+            omit_diagnostics: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(with.files[0].source, without.files[0].source);
+    assert!(with.report.get("clone_audit").is_some());
+    assert!(without.report.get("clone_audit").is_none());
+    let locked = optimize(
+        input(code),
+        Options {
+            preserve_api: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        locked.files[0]
+            .source
+            .contains("pub(crate) fn read_borrowed"),
+        "{}",
+        locked.files[0].source
+    );
+    assert!(!locked.files[0].source.contains("Copy"));
+}

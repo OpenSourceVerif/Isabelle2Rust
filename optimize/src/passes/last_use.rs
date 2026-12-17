@@ -4,6 +4,7 @@ pub fn last_use(
     c: &Context,
     copy: bool,
     move_last: bool,
+    diagnose: bool,
 ) -> (usize, Vec<serde_json::Value>) {
     if c.shadowed_type(f) || format_captures(f) {
         return (0, Vec::new());
@@ -20,6 +21,7 @@ pub fn last_use(
             move_last,
         },
         removed: 0,
+        diagnose,
         reads: Vec::new(),
     };
     pass.block(b, &mut BTreeSet::new(), true);
@@ -28,6 +30,7 @@ pub fn last_use(
 struct Liveness<'a, 'b> {
     policy: Ownership<'a, 'b>,
     removed: usize,
+    diagnose: bool,
     reads: Vec<serde_json::Value>,
 }
 impl Liveness<'_, '_> {
@@ -91,8 +94,10 @@ impl Liveness<'_, '_> {
             {
                 break;
             }
-            self.reads
-                .push(serde_json::json!({"binding":null,"decision":"owned temporary"}));
+            if self.diagnose {
+                self.reads
+                    .push(serde_json::json!({"binding":null,"decision":"owned temporary"}));
+            }
             *e = x.clone();
             self.removed += 1;
         }
@@ -107,7 +112,9 @@ impl Liveness<'_, '_> {
                     .is_some_and(|aliases| !aliases.is_disjoint(live));
             let later = live.contains(&id);
             let decision = self.policy.decide(id, allow, later, protected);
-            self.reads.push(serde_json::json!({"binding":id,"live_after":later,"protected":protected,"decision":decision.label()}));
+            if self.diagnose {
+                self.reads.push(serde_json::json!({"binding":id,"live_after":later,"protected":protected,"decision":decision.label()}));
+            }
             if matches!(decision, Decision::Move | Decision::Copy) {
                 *e = clone_of(e).unwrap().clone();
                 self.removed += 1;

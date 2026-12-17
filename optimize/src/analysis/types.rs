@@ -25,8 +25,6 @@ impl Context<'_> {
             _ => false,
         }
     }
-    /// Only generated variants whose actual arguments were checked can
-    /// assume that cloning a type parameter preserves its value.
     /// Before canonicalization an unqualified T may name either a parameter
     /// or an item. Do not infer ownership from the item when T shadows it.
     pub fn shadowed_type(&self, FnDecl::FnDecl(_, _, FnSig::FnSig(_, gs, ..), _): &FnDecl) -> bool {
@@ -36,6 +34,8 @@ impl Context<'_> {
             || matches!(self.symbols.name(*n),"Vec"|"Box"|"String"|"Rc"|"PhantomData"))
         })
     }
+    /// Only generated variants whose actual arguments were checked can
+    /// assume that cloning a type parameter preserves its value.
     pub fn transparent_params(&self, FnSig::FnSig(n, ..): &FnSig) -> BTreeSet<u64> {
         self.index
             .specialized

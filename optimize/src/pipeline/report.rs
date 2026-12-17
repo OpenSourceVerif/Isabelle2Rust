@@ -51,20 +51,29 @@ fn counts(mods: &mut Modules, s: &Symbols) -> Counts {
 /// Net changes per function, including generated and deleted entry points.
 /// Original fragments are opaque. A transfer between functions is visible.
 pub(super) struct Audit {
+    enabled: bool,
     initial: usize,
     previous: Counts,
     stages: Vec<serde_json::Value>,
 }
 impl Audit {
-    pub fn new(mods: &mut Modules, s: &Symbols) -> Self {
-        let previous = counts(mods, s);
+    pub fn new(mods: &mut Modules, s: &Symbols, enabled: bool) -> Self {
+        let previous = if enabled {
+            counts(mods, s)
+        } else {
+            Counts::new()
+        };
         Self {
+            enabled,
             initial: previous.values().sum(),
             previous,
             stages: vec![],
         }
     }
     pub fn record(&mut self, stage: &str, mods: &mut Modules, s: &Symbols) {
+        if !self.enabled {
+            return;
+        }
         let current = counts(mods, s);
         let mut added = 0;
         let mut removed = 0;
