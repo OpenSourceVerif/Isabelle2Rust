@@ -587,9 +587,10 @@ pub fn borrow(
     s: &mut Symbols,
     index: &Index,
     prefer: bool,
+    preserve_api: bool,
 ) -> Result<usize, String> {
     let (modes, functions) = solve(mods, s, index, prefer);
-    rewrite(mods, s, index, modes, functions)
+    rewrite(mods, s, index, modes, functions, preserve_api)
 }
 
 type Bodies = BTreeMap<String, (String, FnDecl, BorrowBody)>;
@@ -699,6 +700,7 @@ fn rewrite(
     index: &Index,
     modes: Modes,
     functions: Bodies,
+    preserve_api: bool,
 ) -> Result<usize, String> {
     let mut names = BTreeMap::new();
     for key in modes.keys() {
@@ -765,6 +767,10 @@ fn rewrite(
                 if let Some(p) = names.get(&key) {
                     let FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _) = f;
                     *n = *p.last().unwrap();
+                    let FnDecl::FnDecl(_, vis, _, _) = f;
+                    if preserve_api && matches!(vis, Vis::Pub) {
+                        *vis = Vis::PubCrate;
+                    }
                 }
             }
             output.push(item);

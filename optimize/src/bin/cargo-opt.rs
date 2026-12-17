@@ -128,6 +128,8 @@ fn parse_args() -> Result<Config, String> {
             ));
         } else if arg == "--keep-unused-copy" {
             keep_unused_copy = true;
+        } else if arg == "--preserve-api" {
+            pipeline.preserve_api = true;
         } else if arg == "--disable-copy" {
             pipeline.disable_copy = true;
         } else if arg == "--disable-borrow" {
@@ -180,6 +182,7 @@ fn help_text() -> String {
      --analysis-only analyzes the input without writing a crate\n\
      --analysis-report PATH writes the package analysis as JSON\n\
      --keep-unused-copy keeps generated _copy functions even when no call site uses them\n\
+     --preserve-api keeps derives, bounds and aliases and restricts new helpers to the crate\n\
      --disable-copy skips Copyability recovery\n\
      --disable-borrow skips Borrow analysis and rewriting\n\
      --disable-prefer-owned keeps Borrow enabled but disables its PreferOwned profitability judgment\n\
@@ -359,7 +362,8 @@ fn ensure_stable_source(source_path: &Path, source: &str) -> Result<(), String> 
 }
 
 fn is_input_rust_file(path: &Path) -> bool {
-    path.extension() == Some(OsStr::new("rs")) && !is_generated_rust_file(path)
+    path.extension() == Some(OsStr::new("rs"))
+        && (!is_generated_rust_file(path) || path.ends_with("src/bin/cargo-opt.rs"))
 }
 
 fn is_generated_rust_file(path: &Path) -> bool {

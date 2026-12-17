@@ -89,7 +89,7 @@ fn pipeline(
         cleanup::matches(mods, s, index);
     }
     audit.record("match", mods, s);
-    if !options.disable_copy {
+    if !options.disable_copy && !options.preserve_api {
         copy::apply(mods, s, index, options.keep_unused_copy);
     }
     audit.record("copy", mods, s);
@@ -125,7 +125,13 @@ fn pipeline(
     let borrowed = if options.disable_borrow {
         0
     } else {
-        borrow::borrow(mods, s, index, !options.disable_prefer_owned)?
+        borrow::borrow(
+            mods,
+            s,
+            index,
+            !options.disable_prefer_owned,
+            options.preserve_api,
+        )?
     };
     if borrowed > 0 {
         index.funcs.extend(Index::new(mods, s).funcs);

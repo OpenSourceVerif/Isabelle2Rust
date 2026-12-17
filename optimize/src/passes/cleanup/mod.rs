@@ -294,7 +294,7 @@ pub fn finish(mods: &mut Modules, s: &mut Symbols, index: &Index, options: Optio
         each(items, |item| match item {
             Item::IFn(f) => {
                 clean(f);
-                if !c.shadowed_type(f) && !format_captures(f) {
+                if !options.preserve_api && !c.shadowed_type(f) && !format_captures(f) {
                     bounds(f, s);
                 }
             }
@@ -302,5 +302,7 @@ pub fn finish(mods: &mut Modules, s: &mut Symbols, index: &Index, options: Optio
             _ => (),
         });
     });
-    super::aliases::apply(mods, s);
+    if !options.preserve_api {
+        super::aliases::apply(mods, s);
+    }
 }

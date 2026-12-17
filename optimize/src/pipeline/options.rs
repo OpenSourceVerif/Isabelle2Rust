@@ -1,5 +1,6 @@
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
+    pub preserve_api: bool,
     pub analysis_only: bool,
     pub disable_copy: bool,
     pub keep_unused_copy: bool,
