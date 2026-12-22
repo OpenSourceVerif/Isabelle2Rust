@@ -56,6 +56,8 @@ code_printing
 
 setup \<open>
   Rust_Mapping.numeric [Rust_Mapping.Dashu] "dashu_int::IBig" "dashu_int::UBig"
+  #> Rust_Mapping.zero_pattern \<^type_name>\<open>integer\<close>
+  #> Rust_Mapping.zero_pattern \<^type_name>\<open>nat\<close>
 \<close>
 
 end

@@ -6,6 +6,7 @@ session Rust = Main +
     "translate"
   theories
     "translate/Rust_Base_Setup"
+    "translate/Rust_Source_BigInt_Setup"
     "translate/Rust_BigInt_WordU128_Setup"
     "translate/Rust_Checked128_WordU128_Setup"
     "translate/Rust_Dashu_Setup"

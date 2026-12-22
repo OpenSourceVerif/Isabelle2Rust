@@ -19,6 +19,7 @@ code_printing
 setup \<open>
   Rust_Mapping.declare (Code_Symbol.Type_Constructor \<^type_name>\<open>nat\<close>)
     (Rust_Mapping.Carrier (Rust_Mapping.path "crate::Rust_Source_BigInt::Nat"))
+  #> Rust_Mapping.zero_pattern \<^type_name>\<open>nat\<close>
 \<close>
 
 end

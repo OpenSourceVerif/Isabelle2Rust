@@ -62,6 +62,8 @@ code_printing
 
 setup \<open>
   Rust_Mapping.numeric [Rust_Mapping.BigInt] "num_bigint::BigInt" "num_bigint::BigUint"
+  #> Rust_Mapping.zero_pattern \<^type_name>\<open>integer\<close>
+  #> Rust_Mapping.zero_pattern \<^type_name>\<open>nat\<close>
 \<close>
 
 end

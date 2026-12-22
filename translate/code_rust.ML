@@ -62,6 +62,7 @@ struct
     | Runtime of path
     | Tuple
     | Operation of operation
+    | Value_Pattern of package list
     | Requires of package list
   datatype registration =
       Tyco of Code_Printer.tyco_syntax
@@ -102,6 +103,12 @@ struct
       fun registered sym (s,f) = if current sym s then SOME f else NONE
     in fn sym => get_first (registered sym) (Code_Symbol.Table.lookup_list data sym) end
 
+  (* Some mapped values have runtime equality but no Rust structural
+     pattern. Attach that distinction to the active constant printing. *)
+  fun zero_pattern k thy =
+    declare (Constant (Axclass.param_of_inst thy (\<^const_name>\<open>Groups.zero\<close>,k)))
+      (Value_Pattern []) thy
+
   fun numeric package signed natural thy =
     let fun register (k,p) = declare (Type_Constructor k) (Carrier (path p))
     in thy |> fold register
@@ -109,7 +116,7 @@ struct
          (\<^type_name>\<open>int\<close>, "crate::Rust_Numbers::Int"),
          (\<^type_name>\<open>nat\<close>, natural)]
       |> declare (Module "Rust_Numbers") (Requires package)
-      |> fold (fn c => declare (Constant c) (Requires package))
+      |> fold (fn c => declare (Constant c) (Value_Pattern package))
         [\<^const_name>\<open>Code_Numeral.Pos\<close>, \<^const_name>\<open>Code_Numeral.Neg\<close>]
     end
 end
@@ -564,6 +571,15 @@ fun diagnostic ctxt sym f =
   | Exn.Exn exn =>
       (ignore (observe (fn () => warning ("RUST-STMT-CRASH " ^ label))); Exn.reraise exn)
   end
+
+fun literal s =
+  let fun esc #"\"" = "\\\""
+        | esc #"\\" = "\\\\"
+        | esc c = if Char.isPrint c then String.str c
+            else "\\u{" ^ Int.fmt StringCvt.HEX (Char.ord c) ^ "}"
+  in "\"" ^ String.translate esc s ^ "\"" end
+
+fun panic_message s = str ("panic!(\"{}\", " ^ literal s ^ ")")
 
 fun serialize dependencies_override ctxt {module_name, reserved_syms, identifiers, includes,
     class_syntax, tyco_syntax, const_syntax} program exports =
@@ -1149,6 +1165,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
 
     fun packages sym = (case fact sym of
         SOME (Mapping.Requires ps) => ps
+      | SOME (Mapping.Value_Pattern ps) => ps
       | SOME (Mapping.Carrier path) => Mapping.packages path
       | SOME (Mapping.Operation (Mapping.Associated (path,_))) => Mapping.packages path
       | _ => [])
@@ -1216,9 +1233,12 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
           let val vars' = intro_vars [x] vars in (lookup_var vars' x, vars') end
         fun temporary x (env, used) =
           let val (v, used') = Name.variant x used in (v, (env, used')) end
-        fun deep (IVar _) = false
-          | deep p = let val (c, ps) = parts p
-              in exists (fn (b, u) => if b then not (is_IVar u) else deep u) (boxes c ps ~~ ps) end
+        fun guarded c = (case fact (Constant c) of
+            SOME (Mapping.Value_Pattern _) => true | _ => false)
+        fun needs_matrix (IVar _) = false
+          | needs_matrix p = let val (c, ps) = parts p
+              in guarded c orelse exists (fn (b, u) =>
+                if b then not (is_IVar u) else needs_matrix u) (boxes c ps ~~ ps) end
         fun pattern (IVar NONE) vars = ((str "_", []), vars)
           | pattern (IVar (SOME x)) vars =
               let val (v, vars') = fresh x vars in ((str v, []), vars') end
@@ -1237,8 +1257,19 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
 
         (* P3. Each row carries its own substitutions. Split in source order,
            retaining wildcard rows both in every specialization and by default. *)
-        fun matrix emit vars subjects eqs =
+        fun matrix emit value vars subjects eqs =
           let
+            (* A mapped numeral is one closed value. Distinguish its digits
+               before specializing rows, and pass the intact Thingol term
+               to the numeral syntax only when building the guard. *)
+            fun digits t = (case parts t of
+                (k,[]) => [k]
+              | (k,[u]) => k :: digits u
+              | _ => error "Expected a numeral pattern")
+            fun head p =
+              let val (c,fields) = parts p
+              in if guarded c then ((c,maps digits fields),[],p)
+                else ((c,[]),fields,p) end
             fun column (IVar (SOME x), e) bs = (x, e) :: bs
               | column (IVar NONE, _) bs = bs
               | column _ _ = error "Expected a pattern variable"
@@ -1256,22 +1287,19 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
               | compile vs ((e, alias) :: es) rs =
                 let
                   val ps = map (hd o #1) rs
-                  val heads = distinct (op =) (map_filter (fn p =>
-                    if is_IVar p then NONE else SOME (fst (parts p))) ps)
+                  val heads = distinct (fn ((k,_,_),(h,_,_)) => k = h)
+                    (map head (filter_out is_IVar ps))
                   val save = not (null heads) andalso exists (fn IVar (SOME _) => true | _ => false) ps
                   val (whole, vs') = if save then temporary "whole0" vs else ("", vs)
                   val saved = if save then (str whole, SOME whole) else (e, alias)
                   fun specialize key blanks (ps, bs, payload) =
                     let val (p, tail) = (hd ps, tl ps)
                     in if is_IVar p then SOME (blanks @ tail, column (p, saved) bs, payload)
-                      else let val (c, fields) = parts p in
-                        if SOME c = key then SOME (fields @ tail, bs, payload) else NONE end end
-                  fun branch c =
+                      else let val (id, fields, _) = head p in
+                        if SOME id = key then SOME (fields @ tail, bs, payload) else NONE end end
+                  fun branch (id as (c,_),fields,p) =
                     let
-                      val fields = the (get_first (fn p =>
-                        if is_IVar p then NONE else
-                          let val (k, us) = parts p in if k = c then SOME us else NONE end) ps)
-                      val next = map_filter (specialize (SOME c) (map (K (IVar NONE)) fields)) rs
+                      val next = map_filter (specialize (SOME id) (map (K (IVar NONE)) fields)) rs
                       fun split (i, boxed) env =
                         let
                           val pats = map (fn (us, _, _) => nth us i) next
@@ -1281,8 +1309,15 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                           val (x, env') = temporary stem env
                           val doc = str (if boxed then "*" ^ x else x)
                         in ((str x, (doc, if boxed then NONE else SOME x)), env') end
-                      val (docs, inner) = fold_map split (map_index I (boxes c fields)) vs'
-                    in arm (variant c (map fst docs)) (compile inner (map snd docs @ es) next) end
+                    in if guarded c then
+                        let
+                          val (x,inner) = temporary "value" vs'
+                          val pat = cat [str x, str " if ", str x, str " == ", value p]
+                        in arm pat (compile inner es next) end
+                      else
+                        let val (docs,inner) = fold_map split (map_index I (boxes c fields)) vs'
+                        in arm (variant c (map fst docs)) (compile inner (map snd docs @ es) next) end
+                    end
                   val other = compile vs' es (map_filter (specialize NONE []) rs)
                 in if null heads then other
                   else if save then block [let_value (str whole) e]
@@ -1534,8 +1569,8 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             fun row ((ps, rhs), th) =
               let val (docs, vs) = fold_map pattern ps vars
               in (tuple (map fst docs), block (maps snd docs) (emit vs (ps,rhs,th))) end
-          in if exists (exists deep o fst o fst) eqs then
-              matrix emit vars subjects eqs
+          in if exists (exists needs_matrix o fst o fst) eqs then
+              matrix emit (term NONE (vars,env) NONE true NOBR) vars subjects eqs
             else case eqs of
             [e as ((ps, _), _)] =>
               if forall direct ps then
@@ -1583,7 +1618,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             val head = "pub fn " ^ base sym
             val generics = generic (map (str o upper) (tyvars typ))
             val predicates = where_doc (map bound vs @ compound bs)
-            val panic = str ("panic!(\"" ^ f ^ "\")")
+            val panic = panic_message f
             (* F2. The historical exception stub counts nonempty sorts
                when taking its parameter prefix. Ordinary calls still use k. *)
             val sorted = length (filter_out (null o snd) declared)
@@ -1609,7 +1644,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                         val xs = Name.invent Name.context "x" (length ds)
                         val ctx = (intro_vars xs (make_vars reserved),Symtab.make (xs ~~ ds))
                       in term NONE ctx (SOME r) false NOBR (IConst c `$$ map (IVar o SOME) xs) end
-                  | _ => str ("panic!(\"unimplemented instance method: " ^ p ^ "\")"))
+                  | _ => panic_message ("unimplemented instance method: " ^ p))
               in binding ("fn " ^ base (Constant p)) (str "") (str "") ds r eqs fallback end
           in tagged bs (cat [str "impl",generic (map bound vs),str " ",trait cl,str " for ",
             shape_ty recv,str " ",where_doc (compound bs),braces (map method ms)]) end
@@ -1671,13 +1706,6 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
       "unreachable_patterns = \"allow\"", "", "[dependencies]"] @ dependencies))
   in (Code_Target.Hierarchy ((["Cargo.toml"], qualified manifest) :: (["src", "lib.rs"], qualified lib) ::
       map (fn (m,d) => (["src", m ^ ".rs"], qualified d)) files), try (deresolver [])) end
-
-fun literal s =
-  let fun esc #"\"" = "\\\""
-        | esc #"\\" = "\\\\"
-        | esc c = if Char.isPrint c then String.str c
-            else "\\u{" ^ Int.fmt StringCvt.HEX (Char.ord c) ^ "}"
-  in "\"" ^ String.translate esc s ^ "\"" end
 
 fun number n =
   let fun bytes m = (if m < 256 then [] else bytes (m div 256)) @ [string_of_int (m mod 256)]
