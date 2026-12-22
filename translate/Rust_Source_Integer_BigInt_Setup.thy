@@ -137,4 +137,15 @@ code_printing
 | constant "Bit_Operations.xor :: integer \<Rightarrow> integer \<Rightarrow> integer" \<rightharpoonup> (Rust) infixl 6 "^"
 | constant "Bit_Operations.not :: integer \<Rightarrow> integer" \<rightharpoonup> (Rust) "'! _"
 
+setup \<open>
+  Rust_Mapping.declare (Code_Symbol.Module "Rust_Source_BigInt")
+    (Rust_Mapping.Requires [Rust_Mapping.BigInt])
+  #> fold (fn c => Rust_Mapping.declare (Code_Symbol.Constant c)
+    (Rust_Mapping.Requires [Rust_Mapping.BigInt]))
+    [\<^const_name>\<open>Code_Numeral.Pos\<close>, \<^const_name>\<open>Code_Numeral.Neg\<close>]
+  #> fold (fn (k, name) => Rust_Mapping.declare (Code_Symbol.Type_Constructor k)
+    (Rust_Mapping.Carrier (Rust_Mapping.path ("crate::Rust_Source_BigInt::" ^ name))))
+    [(\<^type_name>\<open>int\<close>, "Int"), (\<^type_name>\<open>integer\<close>, "Integer")]
+\<close>
+
 end

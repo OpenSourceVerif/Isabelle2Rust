@@ -6,9 +6,8 @@ text \<open>
   Code-printing removes native comparison implementations from the emitted
   function graph, but their class dictionaries are still needed by ordinary
   polymorphic calls. Integer-only and nat-only exports must work independently;
-  a mixed export must not require duplicate impls for the shared BigInt type.
-  These observations use only equality and order, whose existing native
-  mappings agree across integer, int, and nat. Arithmetic instances are separate.
+  a mixed export must preserve the comparison dictionaries of integer, int
+  and nat on their respective Rust receivers.
 \<close>
 
 definition comparison_result ::

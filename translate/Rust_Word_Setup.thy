@@ -41,16 +41,16 @@ impl<W: WordWidth> RustWord<W> {
         assert!((1..=128).contains(&W::BITS), "unsupported word width");
         Self(value & mask(W::BITS), PhantomData)
     }
-    pub fn from_bigint(x: Int) -> Self { Self::new(low(x)) }
+    pub fn from_bigint(x: Int) -> Self { Self::new(low(x.0)) }
     fn signed(self) -> i128 {
         let s = 128 - W::BITS;
         ((self.0 << s) as i128) >> s
     }
 }
-pub fn to_bigint<W>(x: RustWord<W>) -> Int { from_bits(x.0) }
+pub fn to_bigint<W>(x: RustWord<W>) -> Int { Int(from_bits(x.0)) }
 pub fn length<W: WordWidth>(w: PhantomData<W>) -> Nat { W::len_of(w) }
 pub fn nat<W>(x: RustWord<W>) -> Nat { x.0.into() }
-pub fn sint<W: WordWidth>(x: RustWord<W>) -> Int { x.signed().into() }
+pub fn sint<W: WordWidth>(x: RustWord<W>) -> Int { Int(x.signed().into()) }
 pub fn of_nat<W: WordWidth>(n: Nat) -> RustWord<W> { RustWord::new(unsigned_low(n)) }
 pub fn cast<W, V: WordWidth>(x: RustWord<W>) -> RustWord<V> { RustWord::new(x.0) }
 pub fn scast<W: WordWidth, V: WordWidth>(x: RustWord<W>) -> RustWord<V> {
@@ -149,5 +149,16 @@ code_printing
 | constant "Bit_Operations.unset_bit :: nat \<Rightarrow> ('a::len) word \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Word::unset'(_, _')"
 | constant "Bit_Operations.flip_bit :: nat \<Rightarrow> ('a::len) word \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Word::flip'(_, _')"
 | constant "Bit_Operations.mask :: nat \<Rightarrow> ('a::len) word" \<rightharpoonup> (Rust) "!crate::Rust'_Word::bits'(_')"
+
+setup \<open>
+  fold (fn (k, path) => Rust_Mapping.declare (Code_Symbol.Type_Constructor k)
+    (Rust_Mapping.Carrier (Rust_Mapping.path path)))
+    [(\<^type_name>\<open>word\<close>, "crate::Rust_Word::RustWord"),
+     (\<^type_name>\<open>num0\<close>, "crate::Rust_Word::Num0"),
+     (\<^type_name>\<open>num1\<close>, "crate::Rust_Word::Num1"),
+     (\<^type_name>\<open>bit0\<close>, "crate::Rust_Word::Bit0"),
+     (\<^type_name>\<open>bit1\<close>, "crate::Rust_Word::Bit1"),
+     (\<^type_name>\<open>itself\<close>, "::std::marker::PhantomData")]
+\<close>
 
 end

@@ -9,7 +9,7 @@
 // of the current validation scope.
 
 fn x64_observed_word<W>(word: crate::Rust_Word::RustWord<W>) -> u64 {
-    let (_, digits) = crate::Rust_Word::to_bigint(word).to_u64_digits();
+    let (_, digits) = crate::Rust_Word::to_bigint(word).0.to_u64_digits();
     digits.first().copied().unwrap_or(0)
 }
 
@@ -24,11 +24,11 @@ fn x64_observed_val(value: Val) -> u64 {
 }
 
 pub fn x64_step_observe(
-    bits: BigInt,
-    lbin: List<BigInt>,
-    lc: List<BigInt>,
-    lr: List<BigInt>,
-    lm: List<BigInt>,
+    bits: crate::Rust_Numbers::Int,
+    lbin: List<crate::Rust_Numbers::Int>,
+    lc: List<crate::Rust_Numbers::Int>,
+    lr: List<crate::Rust_Numbers::Int>,
+    lm: List<crate::Rust_Numbers::Int>,
 ) -> Vec<u64> {
     let outcome = x64_step_test(bits, lbin, lc, lr, lm);
     let registers = match outcome {

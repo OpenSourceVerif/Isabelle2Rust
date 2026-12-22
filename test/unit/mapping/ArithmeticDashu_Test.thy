@@ -48,6 +48,7 @@ code_printing code_module Dashu_Dictionary_Assertions \<rightharpoonup> (Rust) \
 #[cfg(test)]
 mod tests {
 use crate::ArithmeticDashu as code;
+use crate::Rust_Numbers::Int;
 use dashu_int::{IBig, UBig};
 #[test]
 fn natural_dictionary_operations() {
@@ -57,14 +58,16 @@ fn natural_dictionary_operations() {
  }}
 }
 #[test]
-fn signed_dictionary_operations_and_aliases() {
+fn signed_dictionary_operations() {
  for x in -12i32..=12 { for y in -12i32..=12 {
   let mut q=if y==0 {0}else{x/y}; let mut r=if y==0{x}else{x%y};
   if y!=0 && r!=0 && ((r<0)!=(y<0)) {q-=1;r+=y;}
   let expected=(IBig::ZERO,(IBig::ONE,(IBig::from(x+y),(IBig::from(x-y),(IBig::from(x*y),(IBig::from(q),(IBig::from(r),(x==y,(x<y,x<=y)))))))));
-  assert_eq!(code::int_dictionary(IBig::from(x),IBig::from(y)),expected);
+  let (Int(z),(Int(o),(Int(a),(Int(s),(Int(m),(Int(d),(Int(r),flags))))))) =
+      code::int_dictionary(Int(x.into()), Int(y.into()));
+  assert_eq!((z,(o,(a,(s,(m,(d,(r,flags))))))),expected);
   assert_eq!(code::integer_dictionary(IBig::from(x),IBig::from(y)),expected);
-  assert_eq!(code::int_signed(IBig::from(x)),(IBig::from(x.abs()),IBig::from(-x)));
+  assert_eq!(code::int_signed(Int(x.into())),(Int(x.abs().into()),Int((-x).into())));
   assert_eq!(code::integer_signed(IBig::from(x)),(IBig::from(x.abs()),IBig::from(-x)));
  }}
 }

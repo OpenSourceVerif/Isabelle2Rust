@@ -16,4 +16,9 @@ code_printing
 | constant "less_eq :: nat \<Rightarrow> _ \<Rightarrow> bool" \<rightharpoonup> (Rust) infix 4 "<="
 | constant "less :: nat \<Rightarrow> _ \<Rightarrow> bool" \<rightharpoonup> (Rust) infix 4 "<"
 
+setup \<open>
+  Rust_Mapping.declare (Code_Symbol.Type_Constructor \<^type_name>\<open>nat\<close>)
+    (Rust_Mapping.Carrier (Rust_Mapping.path "crate::Rust_Source_BigInt::Nat"))
+\<close>
+
 end

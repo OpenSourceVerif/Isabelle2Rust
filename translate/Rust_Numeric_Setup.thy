@@ -2,11 +2,11 @@ theory Rust_Numeric_Setup
   imports Rust_Common_Setup "HOL-Library.Code_Target_Nat"
 begin
 
-(* These profiles identify int with integer. Their natural types may differ.
-   Register only operations whose calling convention is common to all three. *)
+(* Preserve the Code_Target_Int constructor, including in patterns. *)
 code_printing
-  constant int_of_integer \<rightharpoonup> (Rust) "!_"
-| constant integer_of_int \<rightharpoonup> (Rust) "!_"
+  type_constructor int \<rightharpoonup> (Rust) "crate::Rust'_Numbers::Int"
+| constant int_of_integer \<rightharpoonup> (Rust) "crate::Rust'_Numbers::Int"
+| constant integer_of_int \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::integer'_of'_int'(_')"
 | constant Code_Target_Nat.Nat \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::natural'(_')"
 | constant Code_Numeral.nat_of_integer \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::natural'(_')"
 | constant integer_of_nat \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::signed'(_')"
@@ -36,13 +36,6 @@ code_printing
 | constant "less_eq :: integer \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infix 4 "<="
 | constant "divide :: integer \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::floor'(_, _').0"
 | constant "modulo :: integer \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::floor'(_, _').1"
-
-code_printing
-  constant "HOL.equal :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infix 4 "=="
-| constant "less :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infix 4 "<"
-| constant "less_eq :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infix 4 "<="
-| constant "divide :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::floor'(_, _').0"
-| constant "modulo :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::floor'(_, _').1"
 
 code_printing
   constant "HOL.equal :: nat \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infix 4 "=="

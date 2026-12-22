@@ -5,7 +5,7 @@
 signature CODE_RUST =
 sig
   val target: string
-  (* Resolve an absolute mapped type from a custom syntax printer in this module. *)
+  (* Custom syntax uses fully qualified paths. Register structured references below. *)
   val runtime_type: string -> string
   (* Map a HOL type constructor and associated calls to an absolute Rust type path. *)
   val map_runtime_type: {tyco: string, arity: int, path: string,
@@ -32,10 +32,93 @@ sig
 end;
 
 
+(* Facts are attached to a particular registration, not to a HOL name forever.
+   Keep the registration itself as an opaque revision token. In particular,
+   derived targets can shadow inherited syntax without changing the theory. *)
+structure Rust_Mapping =
+struct
+  open Basic_Code_Symbol
+  datatype package = BigInt | NumTraits | Dashu
+  datatype root = Crate | Absolute | External
+  type path = root * string list
+  fun path s =
+    let
+      val parts = String.tokens (fn c => c = #":") s
+    in if String.isPrefix "crate::" s then (Crate, tl parts)
+       else if String.isPrefix "::" s then (Absolute, parts)
+       else (External, parts) end
+  fun spelling (root, parts) =
+    (case root of Crate => "crate::" | Absolute => "::" | External => "") ^
+      space_implode "::" parts
+  fun packages (Crate,_) = []
+    | packages (_, "num_bigint" :: _) = [BigInt]
+    | packages (_, "num_traits" :: _) = [NumTraits]
+    | packages (_, "dashu_int" :: _) = [Dashu]
+    | packages _ = []
+
+  datatype operation = Conditional | Pair | Abort | Associated of path * string
+  datatype fact =
+      Carrier of path
+    | Runtime of path
+    | Tuple
+    | Operation of operation
+    | Requires of package list
+  datatype registration =
+      Tyco of Code_Printer.tyco_syntax
+    | Const of Code_Printer.const_syntax
+    | Include of Pretty.T
+
+  structure Data = Theory_Data
+  (
+    type T = (registration * fact) list Code_Symbol.Table.table
+    val empty = Code_Symbol.Table.empty
+    val merge = Code_Symbol.Table.join (K (Library.merge (pointer_eq o apply2 fst)))
+  )
+
+  fun declare sym fact thy =
+    let
+      val ps = Code_Target.get_printings (Proof_Context.init_global thy) "Rust"
+      val stamp = (case sym of
+          Type_Constructor k => Tyco (the (Code_Symbol.lookup_type_constructor_data ps k))
+        | Constant c => Const (the (Code_Symbol.lookup_constant_data ps c))
+        | Module m => Include (fst (the (Code_Symbol.lookup_module_data ps m)))
+        | _ => error "Invalid Rust mapping registration")
+    in Data.map (Code_Symbol.Table.update (sym, [(stamp, fact)])) thy end
+
+  fun active ctxt tyco_syntax const_syntax includes =
+    let
+      val data = Data.get (Proof_Context.theory_of ctxt)
+      fun matches eq x = fn SOME y => eq (x,y) | NONE => false
+      fun same_type ((a,p),(b,q)) = a=b andalso pointer_eq (p,q)
+      fun same_const ((a,Code_Printer.Complex_printer p),(b,Code_Printer.Complex_printer q)) =
+            a=b andalso pointer_eq (p,q)
+        | same_const ((a,Code_Printer.Plain_printer p),(b,Code_Printer.Plain_printer q)) =
+            a=b andalso pointer_eq (p,q)
+        | same_const _ = false
+      fun current (Type_Constructor k) (Tyco s) = matches same_type s (tyco_syntax k)
+        | current (Constant c) (Const s) = matches same_const s (const_syntax c)
+        | current (Module m) (Include p) = matches pointer_eq p (AList.lookup (op =) includes m)
+        | current _ _ = false
+      fun registered sym (s,f) = if current sym s then SOME f else NONE
+    in fn sym => get_first (registered sym) (Code_Symbol.Table.lookup_list data sym) end
+
+  fun numeric package signed natural thy =
+    let fun register (k,p) = declare (Type_Constructor k) (Carrier (path p))
+    in thy |> fold register
+        [(\<^type_name>\<open>integer\<close>, signed),
+         (\<^type_name>\<open>int\<close>, "crate::Rust_Numbers::Int"),
+         (\<^type_name>\<open>nat\<close>, natural)]
+      |> declare (Module "Rust_Numbers") (Requires package)
+      |> fold (fn c => declare (Constant c) (Requires package))
+        [\<^const_name>\<open>Code_Numeral.Pos\<close>, \<^const_name>\<open>Code_Numeral.Neg\<close>]
+    end
+end
+
 structure Code_Rust : CODE_RUST =
 struct
 
 open Basic_Code_Symbol Code_Thingol Code_Printer
+structure Mapping = Rust_Mapping
 structure G = Code_Symbol.Graph
 structure Tab = Code_Symbol.Table
 val target = "Rust"
@@ -155,25 +238,76 @@ fun call f ps =
     Pretty.fbrk, str ")"]
   else cat [f, args ps]
 fun braces ps = cat [Pretty.blk (4, [str "{", Pretty.fbrk, lines ps]), Pretty.fbrk, str "}"]
-fun cond c x y = cat [str "if ", c, str " ", braces [x], str " else ", braces [y]]
-fun clone x = str (x ^ ".clone()")
-fun typed x ty = cat [str (x ^ ": "), ty]
-fun fn_type dom ran = enclose "Rc<dyn Fn" ">" [args dom, str " -> ", ran]
-
-val paths = Thread_Data.var (): (string -> string) Thread_Data.var
-fun runtime_type path = the_default I (Thread_Data.get paths) path
+fun runtime_type path = path
 fun map_runtime_type {tyco, arity, path, calls} =
   let
-    val _ = if exists (fn p => String.isPrefix p path) ["::", "crate::"] then ()
+    val target_path = Mapping.path path
+    val _ = if fst target_path <> Mapping.External andalso not (null (snd target_path)) then ()
       else error ("Expected an absolute Rust type path: " ^ quote path)
     fun ty p _ ts = cat [str (runtime_type path), generic (map (p NOBR) ts)]
     fun register (c, m, n) =
       let fun apply _ p _ vs _ xs =
         call (str (runtime_type path ^ "::" ^ m)) (map (p vs NOBR o fst) xs)
       in Code_Target.set_printings (Constant (c,
-        [(target, SOME (complex_const_syntax (n, apply)))])) end
+        [(target, SOME (complex_const_syntax (n, apply)))]))
+        #> Mapping.declare (Constant c) (Mapping.Operation (Mapping.Associated (target_path,m))) end
   in Code_Target.set_printings (Type_Constructor (tyco, [(target, SOME (arity, ty))]))
+    #> Mapping.declare (Type_Constructor tyco) (Mapping.Runtime target_path)
     #> fold register calls end
+
+(* Compositional documents carry requirements independently of layout.
+   Only the spelling of a reference is deferred. An opaque printer owns its
+   argument selection, so its holes use self-contained, qualified names. *)
+type requirements = Mapping.path list Symtab.table * Mapping.package list
+type resolver = Mapping.path -> string
+datatype doc = Doc of (requirements -> requirements) * (resolver -> Pretty.T)
+fun demands (Doc (f,_)) = f
+fun emit resolve (Doc (_,out)) = out resolve
+fun qualified d = emit Mapping.spelling d
+fun raw p = Doc (I,K p)
+fun compose layout children =
+  Doc (fold demands children,fn resolve => layout (map (emit resolve) children))
+fun decorate layout d = Doc (demands d, layout o (fn r => emit r d))
+fun requires ps (Doc (need,out)) = Doc (need #> apsnd (union (op =) ps),out)
+(* Opaque syntax owns its layout. Keep the documents it actually embeds
+   as children, with self-contained paths and their own package demands. *)
+fun opaque build =
+  let
+    val children = Unsynchronized.ref []
+    fun embed d = (children := d :: !children; qualified d)
+    val layout = build embed
+    val kids = !children
+    fun need (paths,ps) = (paths,snd (fold demands kids (Symtab.empty,ps)))
+  in Doc (need,K layout) end
+fun basename (_,parts) = List.last parts
+fun path_doc path =
+  let
+    fun need (paths,packages) =
+      (Symtab.map_default (basename path,[]) (insert (op =) path) paths,
+       union (op =) (Mapping.packages path) packages)
+  in Doc (need,fn resolve => Code_Printer.str (resolve path)) end
+
+val rc_path = (Mapping.Absolute,["std","rc","Rc"])
+val box_path = (Mapping.Absolute,["std","boxed","Box"])
+val marker_path = (Mapping.Absolute,["std","marker","PhantomData"])
+val identity_path = (Mapping.Absolute,["std","convert","identity"])
+val rc = path_doc rc_path
+val phantom = path_doc marker_path
+val str = raw o Code_Printer.str
+val cat = compose Pretty.block
+val lines = compose lines
+val join = compose o join
+fun enclose l r = compose (Code_Printer.enclose l r)
+val par = decorate par
+val args = compose args
+val generic = compose generic
+val layout_call = call
+fun call f ps = compose (fn ds => layout_call (hd ds) (tl ds)) (f::ps)
+val braces = compose braces
+fun cond c x y = cat [str "if ", c, str " ", braces [x], str " else ", braces [y]]
+fun clone x = str (x ^ ".clone()")
+fun typed x ty = cat [str (x ^ ": "), ty]
+fun fn_type dom ran = cat [rc, enclose "<dyn Fn" ">" [args dom, str " -> ", ran]]
 
 fun upper s = String.map Char.toUpper s
 fun snake s = String.concat (map_index (fn (i, c) =>
@@ -238,10 +372,10 @@ fun same a b = pair_memo (fn go => fn p => pointer_eq p orelse (case p of
   | (Fn (xs, r), Fn (ys, u)) => ListPair.allEq go (xs, ys) andalso go (r, u)
   | _ => false)) (a,b)
 fun compatible s t = same (default (erase s)) (default t)
-fun nondefault s = case s of
-    App _ => not (same s (default (erase s)))
-  | Fn (xs, r) => exists nondefault xs orelse nondefault r
-  | V _ => false
+fun nondefault s = memo (fn go => fn
+    a as App _ => not (same a (default (erase a)))
+  | Fn (xs, r) => exists go xs orelse go r
+  | V _ => false) s
 fun merge_env other = Symtab.fold Symtab.update other
 fun bind ty s =
   let
@@ -326,7 +460,7 @@ fun layouts decls =
         hidden=hidden, fields=map field ts, single=length cs = 1}: layout)) cs end
   in Symtab.fold collect decls Symtab.empty end
 
-fun box p = call (str (runtime_type "::std::boxed::Box" ^ "::new")) [p]
+fun box p = call (cat [path_doc box_path, str "::new"]) [p]
 fun suffix [] = str ""
   | suffix xs = cat [str " ", args xs]
 fun fish [] = str ""
@@ -340,8 +474,8 @@ fun matching e arms fallback =
   cat [str "match ", e, str " ", braces (arms @ [arm (str "_") fallback])]
 fun tuple [x] = x
   | tuple xs = args xs
-fun marker ty = cat [str "PhantomData", generic [ty]]
-fun field_ty (t, true) = cat [str (runtime_type "::std::boxed::Box"), generic [t]]
+fun marker ty = cat [phantom, generic [ty]]
+fun field_ty (t, true) = cat [path_doc box_path, generic [t]]
   | field_ty (t, false) = t
 fun data_decl name ty k vs cs layout =
   let
@@ -448,20 +582,11 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
     val literal_t = \<^type_name>\<open>String.literal\<close>
     val if_c = \<^const_name>\<open>HOL.If\<close>
     val empty = make_vars []
-    fun compact p = String.translate (fn c => if Char.isSpace c then "" else String.str c)
-      (Pretty.unformatted_string_of p)
-    fun probe f names expected =
-      let fun slot _ _ (IVar (SOME x)) = str x | slot _ _ _ = error "Unknown slot"
-      in observe (fn () => case const_syntax f of
-        SOME (_, Complex_printer print) => compact (print slot NONE empty NOBR
-          (map (fn x => (IVar (SOME x), ITyVar x)) names))
-      | _ => "") = SOME expected end
-    val native_pair = is_none (lookup pair_c) andalso
-      observe (fn () => case tyco_syntax prod_t of
-        SOME (_, print) => compact (print (fn _ => fn ITyVar x => str x
-          | _ => error "Unknown slot") NOBR [ITyVar "First", ITyVar "Second"])
-      | _ => "") = SOME "(First,Second)" andalso probe pair_c ["first","second"] "(first,second)"
-    val native_if = probe if_c ["cond","yes","no"] "ifcond{yes}else{no}"
+    val fact = Mapping.active ctxt tyco_syntax const_syntax includes
+    fun operation c opn = fact (Constant c) = SOME (Mapping.Operation opn)
+    val native_pair = fact (Type_Constructor prod_t) = SOME Mapping.Tuple andalso
+      operation pair_c Mapping.Pair
+    val native_if = operation if_c Mapping.Conditional
     fun mapped t = (case unfold_const_app t of
         SOME ({sym = Constant c, ...}, _) => is_some (const_syntax c)
       | _ => false)
@@ -505,7 +630,8 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
               else ()
           | _ => ())
       in List.app check group end
-    val _ = List.app check_values (G.strong_conn program)
+    val components = G.strong_conn program
+    val _ = List.app check_values components
 
     fun fields_of c s =
       (case (lookup c, s) of
@@ -524,7 +650,12 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
       memo (fn go => fn Type (k, ts) => k `%% map go ts
         | TFree (v,_) => ITyVar ("free:" ^ v)
         | TVar ((v,i),_) => ITyVar (string_of_int i ^ ":" ^ v)) ty
-    fun template f = Option.map from_hol (Sign.const_type thy f)
+    val templates = Unsynchronized.ref Symtab.empty
+    fun template f =
+      case Symtab.lookup (!templates) f of
+        SOME t => t
+      | NONE => let val t = Option.map from_hol (Sign.const_type thy f)
+          in templates := Symtab.update (f,t) (!templates); t end
     fun const_type ({dom,range,...}: const) = dom `--> range
     fun infer_subst c d =
       let
@@ -569,20 +700,36 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
       let fun visit cl acc = if member (op =) acc cl then acc
             else fold visit (parents cl) (cl::acc)
       in fold visit cs [] end
-    fun canonical k = (case tyco_syntax k of
-        NONE => (false,k)
-      | SOME (n,print) => (true,compact (print (K (K (str "_"))) NOBR (replicate n (ITyVar "_")))))
-    fun key (Class_Instance (k,cl)) = (cl,canonical k)
-      | key _ = error "Expected an instance"
     val explicit = Tab.make (map_filter instance syms)
+    (* Instance identity is always the source tyco and class. A declared
+       target path can witness a collision, never justify sharing an impl.
+       Output-only syntax has no such witness and is never probed. *)
+    fun check_receiver (Class_Instance (k,cl)) seen =
+          let
+            fun check (root,parts) =
+              let
+                val key = (root = Mapping.Crate, parts)
+                val receivers = Symtab.lookup_list seen cl
+              in case AList.lookup (op =) receivers key of
+                  SOME other => error ("Conflicting Rust receivers for " ^ cl ^
+                    ": " ^ other ^ " and " ^ k)
+                | NONE => Symtab.cons_list (cl,(key,k)) seen
+              end
+          in case fact (Type_Constructor k) of
+              SOME (Mapping.Runtime p) => check p
+            | SOME (Mapping.Carrier p) => check p
+            | _ => seen
+          end
+      | check_receiver _ seen = seen
+    val ancestors = Symtab.map (fn c => fn _ =>
+      filter_out (null o methods) (supers (parents c))) classes
     fun required (Class_Instance (k,c)) =
-          map (fn s => Class_Instance (k,s))
-            (filter_out (null o methods) (supers (parents c)))
+          map (fn s => Class_Instance (k,s)) (Symtab.lookup_list ancestors c)
       | required _ = []
-    val missing = maps required (Tab.keys explicit)
-      |> filter_out (fn id => exists (fn i => key id = key i) (Tab.keys explicit))
-      |> distinct (fn (i,j) => key i = key j)
-    fun descendants id = filter (fn i => exists (fn j => key id = key j) (required i)) (Tab.keys explicit)
+    val obligations = Tab.fold (fn (id,_) =>
+      fold (fn parent => Tab.cons_list (parent,id)) (required id)) explicit Tab.empty
+    val missing = filter_out (Tab.defined explicit) (Tab.keys obligations)
+    fun descendants id = Tab.lookup_list obligations id
     fun synthesize id =
       let
         val contexts = map (fst o the o Tab.lookup explicit) (descendants id)
@@ -593,13 +740,14 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
           in (v,filter_out redundant shared) end
       in Tab.update (id,(map_index common (hd contexts),[])) end
     val instances = fold synthesize missing explicit
+    val _ = fold check_receiver (Tab.keys instances) Symtab.empty
 
+    val registered_methods = Tab.fold (fn (id,(_,ms)) =>
+      fold (fn (p,c) => Tab.default (#sym c,(p,id))) ms) instances Tab.empty
     fun identity f =
       (case Axclass.inst_of_param thy f of
         SOME (p,k) => Option.map (fn cl => (p,Class_Instance (k,cl))) (Axclass.class_of_param thy p)
-      | NONE => get_first (fn (id,(_,ms)) =>
-          get_first (fn (p,c) => if #sym c = Constant f then SOME (p,id) else NONE) ms)
-            (Tab.dest instances))
+      | NONE => Tab.lookup registered_methods (Constant f))
     (* C1. A registered nullary constructor may also fill a method slot.
        Keep it out of the projection table so patterns still see a variant. *)
     fun constructor_method (Constant f) =
@@ -620,8 +768,6 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
       | projection _ = NONE
     val projections = Tab.make (map_filter projection syms)
     (* C3. Only additional bounds cross ordinary call edges. *)
-    val groups = AList.group (op =) (map (fn id => (key id,id)) (Tab.keys instances))
-    fun equivalent id = the_default [] (AList.lookup (op =) groups (key id))
     fun same_pred ((t,c),(u,d)) = c=d andalso (pointer_eq (t,u) orelse same (default t) (default u))
     type bounds = (string * sort) list * (itype * class) list
     val changed = Unsynchronized.ref false
@@ -643,7 +789,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
         val (calls,vars) = fold (fn ((ps,b),_) => fold scan (b::ps)) eqs ([],[])
       in (calls,fold (fn (v,c) => add (ITyVar v,c)) vars (vs,[])) end
     val analysis = Tab.map analyze functions
-    val components = Tab.make (maps (fn (i,group) => map (rpair i) group) (map_index I (G.strong_conn program)))
+    val components = Tab.make (maps (fn (i,group) => map (rpair i) group) (map_index I components))
     fun cycle f g = Tab.lookup components f = Tab.lookup components g
     fun transfer recursive actual ((vs,bs):bounds) demand =
       if length vs <> length actual then I
@@ -659,7 +805,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
         in fold2 (fn (_,cs) => fn t => fold (fn c => demand (t,c)) cs) vs actual
           #> fold predicate bs end
     fun demand table (t as k `%% ts,c) =
-          (case get_first (Tab.lookup table) (equivalent (Class_Instance (k,c))) of
+          (case Tab.lookup table (Class_Instance (k,c)) of
             SOME b => transfer false ts b (demand table)
           | NONE => if null (methods c) andalso is_none (class_syntax c)
               then fold (fn cl => demand table (t,cl)) (parents c)
@@ -679,11 +825,11 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             fun edge (g,ts) = transfer (cycle f g) ts (extra g (the (Tab.lookup fs g))) (demand is)
           in fold edge (fst (the (Tab.lookup analysis f))) b end
         val fs' = Tab.map propagate fs
-        fun inherit (id as Class_Instance (k,c)) (b as (vs,_)) =
+        fun inherit (id as Class_Instance _) (b as (vs,_)) =
               let
                 val args = map (ITyVar o fst) vs
                 fun merge q = transfer false args q add
-                val above = maps (fn cl => equivalent (Class_Instance (k,cl))) (supers (parents c))
+                val above = required id
               in b |> fold (merge o the o Tab.lookup fs') (related id)
                 |> fold merge (map_filter (Tab.lookup is) above) end
           | inherit _ _ = error "Expected instance bounds"
@@ -743,100 +889,193 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
           SOME (q,_) => if q = p then Tab.lookup functions f else NONE
         | NONE => NONE) (related id)
 
-    (* H4. Only complete acyclic queries may be shared between roots. *)
-    val results = Unsynchronized.ref Tab.empty
-    val cuts = Unsynchronized.ref 0
-    val producers = Unsynchronized.ref Symtab.empty
-    fun result stack sym =
-      (case Tab.lookup (!results) sym of
-        SOME s => SOME s
-      | NONE => if member (op =) stack sym then (cuts := !cuts + 1; NONE) else
+    (* Choose each method body once, including methods whose implementation
+       was removed by projection. *)
+    datatype method_body = Equations of equation list | Native of const
+      | Constructor of string | Missing
+    fun prepare_methods (id as Class_Instance (k,cl)) (_,sources) =
           let
-            val start = !cuts
-            val ((_,typ),eqs,k) = the (Tab.lookup functions sym)
-            val (dom, ran) = unfold_fun_n k typ
-            val ordinary = default ran
-            fun shape ((ps,b),_) =
-              let val env = fold2 bind_pat ps (map default dom) Symtab.empty
-              in refine ordinary (producer (sym::stack) env b) end
-            val s = case map shape eqs of
-              [] => ordinary
-            | x :: xs => if (case x of App _ => true | _ => nondefault x)
-                andalso forall (same x) xs then x else ordinary
-            val _ = if !cuts = start then results := Tab.update (sym,s) (!results) else ()
-          in SOME s end)
-    and producer stack env t =
+            val (vs,_) = the (Tab.lookup impl_bounds id)
+            val recv = carrier k vs
+            val (self,(_,ms)) = class_info cl
+            fun method (p,d) =
+              let
+                val (ds,r) = method_signature self d recv
+                fun fallback () = (case (ds,AList.lookup (op =) constructor_methods (id,p)) of
+                    ([],SOME f) => Constructor f
+                  | _ => Missing)
+                val body = (case source_for id p of
+                    SOME ((_,ty),rows as _::_,_) =>
+                      Equations (method_rows self d vs ty ds r rows)
+                  | _ => (case AList.lookup (op =) sources p of
+                      SOME (c as {sym=Constant f,...}) =>
+                        if is_some (const_syntax f) andalso is_some (tyco_syntax k)
+                        then Native c else fallback ()
+                    | _ => fallback ()))
+              in (p,ds,r,body) end
+          in (recv,map method ms) end
+      | prepare_methods _ _ = error "Expected a Rust class instance"
+    val implementations = Tab.map prepare_methods instances
+
+    (* H4. The arity here is the equation boundary, not the number of
+       arrows in an instantiation of the result. *)
+    val boundaries = Tab.map (fn _ => fn ((_,ty),_,k) =>
+      let val (ds,r) = unfold_fun_n k ty in (map default ds,default r) end) functions
+
+    datatype dispatch =
+        Direct of Code_Symbol.T * shape option list
+      | Project of string * class * shape
+      | Construct of string
+      | Conditional | Product | Abort
+      | Mapped of string * const_printer * bool
+      | Expand of int
+      | Indirect of shape
+    fun invocation dispatch ds r expected xs =
       let
-        val key = term_key t
-        fun match (u,scope,query,answer) =
-          if pointer_eq (u,t) andalso pointer_eq (scope,env) andalso pointer_eq (query,stack)
-          then SOME answer else NONE
-      in case get_first match (Symtab.lookup_list (!producers) key) of
-        SOME s => s
-      | NONE =>
-          let val start = !cuts
-              val answer = infer stack env t
-              val _ = if start = !cuts then producers :=
-                Symtab.cons_list (key,(t,env,stack,answer)) (!producers) else ()
-          in answer end
-      end
-    and infer stack env t =
-      (case unfold_app t of
-        (IConst (c as {sym=Constant f, ...}), xs) =>
+        val n = length xs
+        val k = length ds
+        val remaining = if n < k then arrow_shape (drop n ds) r else consume (n-k) r
+        val inputs = take n (ds @ fst (flat_shape r))
+      in {dispatch=dispatch, inputs=inputs, prefix=k, groups=r,
+          produced=remaining, wanted=refine remaining expected} end
+
+    (* A query shares results only for the same producer environment and the
+       same declaration lookup. Expected shapes are supplied at uses only. *)
+    fun inference result =
+      let
+        val producers = Unsynchronized.ref Symtab.empty
+        fun producer env t =
           let
-            val (ds,r,_) = signature_of stack env NONE c xs
-            val n = length xs
-          in SOME (if n < length ds then arrow_shape (drop n ds) r else consume (n-length ds) r) end
-      | (IVar (SOME x),xs) => Option.map (consume (length xs)) (Symtab.lookup env x)
-      | ((v,a) `|=> (b,r), []) =>
-          let val env' = bind_pat (IVar v) (default a) env
-              val u = refine (default r) (producer stack env' b)
-          in SOME (if nondefault u then Fn ([default a],u) else default (a `-> r)) end
-      | (ICase {term,clauses=[(p,b)],primitive,...},[]) =>
-          if mapped primitive then producer stack env primitive else
-          (case producer stack env term of SOME s => producer stack (bind_pat p s env) b | NONE => NONE)
-      | _ => Option.map default (recovered env t))
-    and signature_of stack env expected (c as {sym=Constant f,dom,range,typargs,dicts,...}) xs =
-      (case (lookup f,method_call c expected) of
-        (_, SOME (_,_,_,ds,r)) => (ds,r,[])
-      | (SOME _,_) => let val r = refine (default range) expected in (fields_of f r,r,[]) end
-      | _ =>
+            val key = term_key t
+            fun match (u,scope,answer) =
+              if pointer_eq (u,t) andalso pointer_eq (scope,env) then SOME answer else NONE
+          in case get_first match (Symtab.lookup_list (!producers) key) of
+            SOME s => s
+          | NONE =>
+              let val answer = infer env t
+              in producers := Symtab.cons_list (key,(t,env,answer)) (!producers); answer end
+          end
+        and infer env t =
+          (case unfold_app t of
+            (IConst c,xs) => SOME (#produced (application env NONE c xs))
+          | (IVar (SOME x),xs) => Option.map (consume (length xs)) (Symtab.lookup env x)
+          | ((v,a) `|=> (b,r), []) =>
+              let val env' = bind_pat (IVar v) (default a) env
+                  val u = refine (default r) (producer env' b)
+              in SOME (if nondefault u then Fn ([default a],u) else default (a `-> r)) end
+          | (ICase {term,clauses=[(p,b)],primitive,...},[]) =>
+              if mapped primitive then producer env primitive else
+              (case producer env term of SOME s => producer (bind_pat p s env) b | NONE => NONE)
+          | _ => Option.map default (recovered env t))
+        and application env expected (c as {sym=Constant f,dom,range,typargs,dicts,...}) xs =
           let
-            val fun_info = lookup_fun f
-            val (d,initial) = infer_subst c (case fun_info of
-                SOME ((_,t),_,_) => t
-              | NONE => the_default (const_type c) (template f))
-            val (vs,k,res) = (case fun_info of
-                SOME ((vs,_),_,k) => (map fst vs,k,result stack (Constant f))
-              | NONE => ([],length dom,NONE))
-            val (ds,rd) = unfold_fun_n k d
-            val (_,u) = unfold_fun_n k (const_type c)
-            val tab = contextual rd u expected initial
-            val ev = if length vs = length typargs andalso length dicts = length vs
-              then filter (fn (_,(_,ds)) => not (null ds)) (vs ~~ (evidence typargs dicts ~~ dicts))
-              else []
-            fun impose acc = fold (fn (v,(s,_)) => Symtab.update (v,s)) ev acc
-            fun improve (a,x) acc = (case x of
-                IVar _ => adjust a x acc
-              | _ `|=> _ => adjust a x acc
-              | _ => (case unfold_const_app x of SOME ({sym=Constant g,...},_) =>
-                  if is_some (lookup_fun g) then adjust a x acc else acc | _ => acc))
-            and adjust a x acc = (case producer stack env x of
-                SOME s => if nondefault s then merge_env (bind a s) acc else acc
-              | NONE => acc)
-            val n = Int.min (length ds, length xs)
-            (* An opaque printer is free to ignore any of its arguments. *)
-            val sub = if is_none fun_info then tab
-              else impose (fold improve (take n ds ~~ take n xs) (impose tab))
-            val args = map (instantiate sub) ds
-            val ret = subst sub (the_default (default rd) res)
-            val (given,rest) = unfold_fun_n (length dom) d
-            val extra = subtract (op =) (maps tyvars given) (tyvars rest)
-            val types = if null extra orelse is_none fun_info then []
-              else map (Symtab.lookup sub) (tyvars d)
-          in if length args = k then (args,ret,types)
-             else (map default dom, default range, []) end)
-      | signature_of _ _ _ _ _ = error "Expected a constant symbol"
+            val syntax = const_syntax f
+            val method = if is_some syntax then NONE else method_call c expected
+            val n = length dom
+            val m = length xs
+            val w = case (syntax,method) of (SOME (w,_),_) => w
+              | (_, SOME (_,_,_,ds,_)) => length ds | _ => n
+            val partial = m < w orelse (is_some syntax andalso w < m andalso m < n)
+            fun plan dispatch ds r =
+              let val use = if partial then Expand (if is_some method then w else n) else dispatch
+              in invocation use ds r expected xs end
+            fun ordinary () =
+              let
+                val fun_info = if is_some syntax then NONE else lookup_fun f
+                val (d,initial) = infer_subst c (case fun_info of
+                    SOME ((_,t),_,_) => t
+                  | NONE => the_default (const_type c) (template f))
+                val (vs,k,res) = (case fun_info of
+                    SOME ((vs,_),_,k) => (map fst vs,k,result (Constant f))
+                  | NONE => ([],Int.min (n,length (fst (unfold_fun d))),NONE))
+                val (ds,rd) = unfold_fun_n k d
+                val (_,u) = unfold_fun_n k (const_type c)
+                val tab = contextual rd u expected initial
+                val ev = if length vs = length typargs andalso length dicts = length vs
+                  then filter (fn (_,(_,ds)) => not (null ds)) (vs ~~ (evidence typargs dicts ~~ dicts))
+                  else []
+                fun impose acc = fold (fn (v,(s,_)) => Symtab.update (v,s)) ev acc
+                fun improve (a,x) acc = (case x of
+                    IVar _ => adjust a x acc
+                  | _ `|=> _ => adjust a x acc
+                  | _ => (case unfold_const_app x of SOME ({sym=Constant g,...},_) =>
+                      if is_some (lookup_fun g) then adjust a x acc else acc | _ => acc))
+                and adjust a x acc = (case producer env x of
+                    SOME s => if nondefault s then merge_env (bind a s) acc else acc
+                  | NONE => acc)
+                val given_count = Int.min (length ds, length xs)
+                (* An opaque printer is free to ignore any of its arguments. *)
+                val sub = if is_none fun_info then tab
+                  else impose (fold improve (take given_count ds ~~ take given_count xs) (impose tab))
+                val args = map (instantiate sub) ds
+                val ret = subst sub (the_default (default rd) res)
+                val (given,rest) = unfold_fun_n n d
+                val extra = subtract (op =) (maps tyvars given) (tyvars rest)
+                val types = if null extra orelse is_none fun_info then []
+                  else map (Symtab.lookup sub) (tyvars d)
+              in case syntax of
+                  SOME (_,print) =>
+                    let
+                      val annotate = case range of k `%% (_::_) =>
+                          m = n andalso is_some (tyco_syntax k) | _ => false
+                      val dispatch = if native_if andalso f = if_c andalso m = 3 then Conditional
+                        else if native_pair andalso f = pair_c andalso m = 2 then Product
+                        else Mapped (f,print,annotate)
+                    in plan dispatch (take w args) (arrow_shape (drop w args) ret) end
+                | NONE => plan (Direct (Constant f,types)) args ret
+              end
+          in if f = abort_c andalso (is_none syntax orelse
+                (operation f Mapping.Abort andalso is_none (tyco_syntax literal_t)))
+              then invocation (if m < 2 then Expand 2 else Abort) (map default dom) (default range) expected xs
+            else case method of
+                SOME (p,cl,recv,ds,r) => plan (Project (p,cl,recv)) ds r
+              | NONE => (case lookup f of
+                  SOME _ => let val r = refine (default range) expected
+                    in plan (Construct f) (fields_of f r) r end
+                | NONE => ordinary ())
+          end
+          | application _ _ _ _ = error "Expected a constant symbol"
+      in (producer,application) end
+
+    (* Do not publish results obtained by cutting a recursive call as facts
+       for another query. Only completed roots define declaration signatures. *)
+    val signatures =
+      let
+        (* Only an arrow returning another arrow can be regrouped. A result
+           without such a position has a unique shape after erasure. *)
+        fun flexible s = memo (fn go => fn
+              Fn (xs,r) => length xs > 1 orelse exists go xs orelse go r
+            | App (_,xs) => exists go xs
+            | V _ => false) s
+        val fixed = Tab.fold (fn (sym,(_,s)) =>
+          if flexible s then I else Tab.update (sym,s)) boundaries Tab.empty
+        val complete = Unsynchronized.ref fixed
+        val cuts = Unsynchronized.ref 0
+        fun result stack sym =
+          (case Tab.lookup (!complete) sym of
+            SOME s => SOME s
+          | NONE => if member (op =) stack sym then (cuts := !cuts + 1; NONE) else
+              let
+                val start = !cuts
+                val (_,eqs,_) = the (Tab.lookup functions sym)
+                val (ds,ordinary) = the (Tab.lookup boundaries sym)
+                val (producer,_) = inference (result (sym::stack))
+                fun shape ((ps,b),_) =
+                  refine ordinary (producer (fold2 bind_pat ps ds Symtab.empty) b)
+                val s = case map shape eqs of
+                  [] => ordinary
+                | x :: xs => if (case x of App _ => true | _ => nondefault x)
+                    andalso forall (same x) xs then x else ordinary
+                val _ = if !cuts = start then complete := Tab.update (sym,s) (!complete) else ()
+              in SOME s end)
+      in Tab.map (fn sym => fn (ds,_) => (ds,the (result [] sym))) boundaries end
+    val (producer,application) = inference (Option.map snd o Tab.lookup signatures)
+    fun indirect env expected h xs =
+      let
+        val s = case producer env h of SOME s => s | NONE => error "Cannot recover Rust callee"
+        val (ds,r) = flat_shape s
+      in if length xs < length ds then invocation (Expand (length ds)) ds r expected xs
+        else invocation (Indirect s) [] s expected xs end
 
     val ids = if module_name = "" then identifiers
       else fold (force (Long_Name.explode module_name)) syms identifiers
@@ -857,7 +1096,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             SOME (_, _::_) => Type_Constructor k
           | _ => representative (hd (descendants id)))
       | host _ = error "Expected an instance host"
-    val hosted = fold (fn (_,ids) => Tab.cons_list (host (hd ids),Implementation (hd ids))) groups Tab.empty
+    val hosted = fold (fn id => Tab.cons_list (host id,Implementation id)) (Tab.keys instances) Tab.empty
     fun modify (sym,(ex,stmt)) =
       let
         val keep = case stmt of
@@ -873,74 +1112,52 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
        namify_module = pair, namify_stmt = namify, cyclic_modules = true,
        class_transitive = false, class_relation_public = true, empty_data = (),
        memorize_data = K I, modify_stmts = map modify} exports program
-    val base = Long_Name.base_name o deresolver []
-    (* O2. Track path requests per module. A new runtime request may
-       invalidate a short name already used by an earlier callback. *)
-    val occupied = Unsynchronized.ref Symtab.empty
-    val requests = Unsynchronized.ref Symtab.empty
-    val retry = Unsynchronized.ref false
-    fun reserve prefix id =
-      occupied := Symtab.map_default (Long_Name.implode prefix,Symtab.empty)
-        (Symtab.update (id,())) (!occupied)
-    fun local_names prefix = the_default Symtab.empty
-      (Symtab.lookup (!occupied) (Long_Name.implode prefix))
-    fun register_local sym =
-      let val (prefix,b) = split_last (Long_Name.explode (deresolver [] sym))
-          fun child [] = ()
-            | child xs = let val (parent,m) = split_last xs
-              in reserve parent m; child parent end
-      in child prefix; case modify (sym,(Code_Namespace.Public,node sym)) of
-          SOME (_,Original _ :: _) => reserve prefix b | _ => () end
-    val _ = List.app register_local syms
-    val reserved_types = Name.make_context (type_names @ reserved)
-    fun short prefix b = not (Name.is_declared reserved_types b orelse
-      Symtab.defined (local_names prefix) b)
-    fun module_paths prefix = the_default Symtab.empty
-      (Symtab.lookup (!requests) (Long_Name.implode prefix))
-    fun request prefix path =
-      let
-        val b = List.last (String.tokens (fn c => c = #":") path)
-        val current = Symtab.lookup_list (module_paths prefix) b
-        val known = member (op =) current path
-        val _ = if known then () else
-          (if length current = 1 andalso short prefix b then retry := true else ();
-           requests := Symtab.map_default (Long_Name.implode prefix,Symtab.empty)
-             (Symtab.cons_list (b,path)) (!requests))
-      in if short prefix b andalso (null current orelse current = [path]) then b else path end
+    (* O2. Keep the logical path assigned by Code_Namespace. Resolve only
+       after all the documents of the owning module have contributed. *)
+    val logical = Tab.make (map (fn s => (s,split_last (Long_Name.explode (deresolver [] s)))) syms)
+    fun locate s = the (Tab.lookup logical s)
+    val base = snd o locate
     fun reference prefix sym =
-      let val xs = Long_Name.explode (deresolver [] sym)
-          val path = "crate::" ^ space_implode "::" xs
-      in if null prefix then path
-         else if fst (split_last xs) = prefix then List.last xs else request prefix path end
-    fun dependencies sym =
-      (case node sym of
-        Datatypecons k => [Type_Constructor k]
-      | Classparam cl => [Type_Class cl]
-      | Fun (_,NONE) => if standalone sym then [sym] else
-          (case Tab.lookup projections sym of SOME (_,Class_Instance (k,cl)) =>
-             [Type_Constructor k,Type_Class cl] | _ => [])
-      | Datatype _ => [sym]
-      | Class _ => [sym]
-      | _ => [])
-    fun collect_paths sym =
+      let val (owner,b) = locate sym
+      in if owner = prefix then str b else path_doc (Mapping.Crate,owner @ [b]) end
+    fun reserve prefix b = Symtab.map_default (Long_Name.implode prefix,Symtab.empty)
+      (Symtab.update (b,()))
+    fun child [] = I
+      | child xs = let val (parent,m) = split_last xs in reserve parent m #> child parent end
+    fun register_local sym =
+      let val (prefix,b) = locate sym
+      in child prefix #> (case modify (sym,(Code_Namespace.Public,node sym)) of
+          SOME (_,Original _ :: _) => reserve prefix b | _ => I) end
+    val occupied = fold register_local syms Symtab.empty
+    fun local_names prefix = the_default Symtab.empty
+      (Symtab.lookup occupied (Long_Name.implode prefix))
+    val unavailable = Name.make_context (reserved @ map upper (maps generic_names syms))
+    fun resolution prefix paths =
       let
-        val prefix = fst (split_last (Long_Name.explode (deresolver [] sym)))
-        val deps = G.Keys.dest (G.imm_succs program sym)
-      in List.app (fn s => if G.defined program s then ignore (reference prefix s) else ())
-        (maps dependencies deps) end
-    val _ = List.app collect_paths syms
-    fun imports prefix =
-      let
-        fun include_path (b,[p]) = if short prefix b andalso p <> "::std::boxed::Box"
-              then SOME p else NONE
-          | include_path _ = NONE
-      in map_filter include_path (Symtab.dest (module_paths prefix)) end
+        fun unique (b,[p]) =
+              if Name.is_declared unavailable b orelse Symtab.defined (local_names prefix) b
+              then NONE else SOME (b,p)
+          | unique _ = NONE
+        val shorts = Symtab.make (map_filter unique (Symtab.dest paths))
+        fun resolve p = let val b = basename p in
+          if Symtab.lookup shorts b = SOME p then b else Mapping.spelling p end
+        fun import (_,p) =
+          if p = box_path then NONE
+          else if p = rc_path orelse p = marker_path then SOME (space_implode "::" (snd p))
+          else SOME (Mapping.spelling p)
+      in (resolve,sort_strings (map_filter import (Symtab.dest shorts))) end
 
-    fun render prefix (sym, item) = diagnostic ctxt sym (fn () =>
+    fun packages sym = (case fact sym of
+        SOME (Mapping.Requires ps) => ps
+      | SOME (Mapping.Carrier path) => Mapping.packages path
+      | SOME (Mapping.Operation (Mapping.Associated (path,_))) => Mapping.packages path
+      | _ => [])
+
+    fun translate prefix (sym, item) = diagnostic ctxt sym (fn () =>
       let
         val name = reference prefix
-        fun trait cl = (case class_syntax cl of SOME s => s | NONE => name (Type_Class cl))
-        fun bounds cs = space_implode " + " ("Clone" :: map trait cs @ ["'static"])
+        fun trait cl = (case class_syntax cl of SOME s => str s | NONE => name (Type_Class cl))
+        fun bounds cs = join " + " (str "Clone" :: map trait cs @ [str "'static"])
         fun shape_ty (V "$Self") = str "Self"
           | shape_ty (V v) = str (upper v)
           | shape_ty (Fn (ds, r)) = fn_type (map shape_ty ds) (shape_ty r)
@@ -949,10 +1166,15 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                 SOME (_, print) =>
                   let
                     val slots = map_index (fn (i, x) => (string_of_int i,x)) xs
-                    fun slot _ (ITyVar v) = shape_ty (the (AList.lookup (op =) slots v))
-                      | slot _ _ = error "Expected a Rust type slot"
-                  in print slot NOBR (map (ITyVar o fst) slots) end
-              | NONE => cat [str (name (Type_Constructor k)), generic (map shape_ty xs)])
+                    fun slot embed _ (ITyVar v) = embed (shape_ty (the (AList.lookup (op =) slots v)))
+                      | slot _ _ _ = error "Expected a Rust type slot"
+                    val sym = Type_Constructor k
+                  in case fact sym of
+                      SOME (Mapping.Runtime path) => cat [path_doc path,generic (map shape_ty xs)]
+                    | SOME Mapping.Tuple => args (map shape_ty xs)
+                    | _ => requires (packages sym) (opaque (fn embed => print (slot embed) NOBR (map (ITyVar o fst) slots)))
+                  end
+              | NONE => cat [name (Type_Constructor k), generic (map shape_ty xs)])
         val ty = shape_ty o default
         fun construct c range ps =
           let
@@ -963,22 +1185,22 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             fun slot v = if member (op =) used v then str "_" else shape_ty (subst v)
             val types = if forall (member (op =) used) params then [] else map slot params
             val values = map2 (fn (_, b) => if b then box else I) fields ps
-            fun phantom v = cat [str "PhantomData", fish [shape_ty (subst v)]]
-          in cat [str (name (Type_Constructor parent)), fish types, str ("::" ^ base (Constant c)),
-            suffix (values @ map phantom hidden)] end
+            fun phantom_value v = cat [phantom, fish [shape_ty (subst v)]]
+          in cat [name (Type_Constructor parent), fish types, str ("::" ^ base (Constant c)),
+            suffix (values @ map phantom_value hidden)] end
         fun variant c ps = (case lookup c of
-            SOME {parent, hidden, ...} => cat [str (name (Type_Constructor parent) ^ "::" ^
-              base (Constant c)), suffix (ps @ map (K (str "PhantomData")) hidden)]
+            SOME {parent, hidden, ...} => cat [name (Type_Constructor parent), str ("::" ^
+              base (Constant c)), suffix (ps @ map (K phantom) hidden)]
           | NONE => if native_pair andalso c = pair_c then args ps else
               (case const_syntax c of
                 SOME (_, Plain_printer text) => cat [str text, suffix ps]
               | SOME (_,Complex_printer print) =>
                   let
                     val slots = map_index (fn (i,x) => (string_of_int i,x)) ps
-                    fun slot _ _ (IVar (SOME v)) = the (AList.lookup (op =) slots v)
-                      | slot _ _ _ = error "Invalid mapped pattern slot"
-                  in print slot NONE empty NOBR
-                    (map (fn (v,_) => (IVar (SOME v),ITyVar v)) slots) end
+                    fun slot embed _ _ (IVar (SOME v)) = embed (the (AList.lookup (op =) slots v))
+                      | slot _ _ _ _ = error "Invalid mapped pattern slot"
+                  in opaque (fn embed => print (slot embed) NONE empty NOBR
+                    (map (fn (v,_) => (IVar (SOME v),ITyVar v)) slots)) end
               | _ => error ("Unsupported mapped pattern " ^ c)))
         fun parts p = (case unfold_const_app p of
             SOME ({sym = Constant c, ...}, ps) => (c, ps)
@@ -1097,7 +1319,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                             val copies = if null held then [] else map (fn v =>
                               let_value (str v) (clone v)) (f :: map fst held)
                             val body = wrap (held @ args) r
-                          in block copies (cat [str "Rc::new(move |", join ", " params,
+                          in block copies (cat [rc,str "::new(move |", join ", " params,
                             str "| -> ",shape_ty r,str " ",braces [body],str ") as ",shape_ty s]) end
                       | wrap held r =
                           let val xs = map2 (fn (x,d) => fn u => adapt path d u (clone x)) held inputs
@@ -1147,9 +1369,9 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
            overloaded operation. The delayed computation is never printed. *)
         fun annotate (vars:var_ctxt) s e =
           let
-            val path = "::std::convert::identity"
-            val id = if Name.is_declared (snd vars) "identity" then path else runtime_type path
-          in call (cat [str id,fish [shape_ty s]]) [e] end
+            val id = if Name.is_declared (snd vars) (basename identity_path)
+              then str (Mapping.spelling identity_path) else path_doc identity_path
+          in call (cat [id,fish [shape_ty s]]) [e] end
         fun abort vars s message =
           let
             val _ = if is_some (lookup literal_c) andalso is_none (const_syntax literal_c) then ()
@@ -1166,7 +1388,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                 str ("text = " ^ tail ^ ";")]], str "panic!(\"{}\", message)"]
           in annotate vars s body end
 
-        fun known env t = (case producer [] env t of SOME s => s
+        fun known env t = (case producer env t of SOME s => s
           | NONE => error "Cannot recover Rust value layout")
         fun distribute t [] = t
           | distribute (ICase {term,typ,clauses,primitive}) xs =
@@ -1181,69 +1403,64 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
           let
             fun sub s = term th ctx s false NOBR
             fun grouped p = if operand then par p else p
-            fun eta s = closure false th ctx s t
+
             fun actual s = refine s expected
             fun deliver s e = convert vars s (actual s) e
-            fun app c xs =
+            fun app h xs =
               let
-                val {sym,dom,range,...}: const = c
-                val f = case sym of Constant f => f | _ => error "Expected constant"
-                val n = length dom
-                val m = length xs
-                val syntax = const_syntax f
-                val method = method_call c expected
-                val w = case (syntax,method) of (SOME (w,_),_) => w
-                  | (_, SOME (_,_,_,ds,_)) => length ds | _ => n
-              in if f = abort_c andalso not (is_some syntax andalso is_some (tyco_syntax literal_t)) then
-                  if m < 2 then closure false th ctx (actual (default (drop m dom `--> range)))
-                    (saturated_application 2 (c,xs))
-                  else abort vars (actual (default (drop m dom `--> range))) (sub NONE (hd xs))
-                else if m < w orelse (is_some syntax andalso w < m andalso m < n) then
-                  closure false th ctx (actual (default (drop m dom `--> range)))
-                    (saturated_application (if is_some method then w else n) (c,xs))
-                else
+                val {dispatch,inputs,prefix,groups,produced,wanted} =
+                  (case h of IConst c => application env expected c xs | _ => indirect env expected h xs)
+                fun result value = convert vars produced wanted value
+                fun arguments () = map2 (sub o SOME) inputs xs
+                fun ordinary head =
+                  let val (args,more) = chop prefix (arguments ())
+                  in result (apply_groups (call head args) groups more) end
+                fun registered f print =
                   let
-                    val (ds,r,types) = signature_of [] env expected c xs
-                    val ss = ds @ fst (flat_shape r)
-                    fun arguments () = map2 (sub o SOME) (take m ss) xs
-                    fun mapped_app print =
+                    val (front,rest) = chop prefix xs
+                    val (ds,more) = chop prefix inputs
+                    val slots = front ~~ ds
+                    val pending = Unsynchronized.ref slots
+                    (* A callback may reorder, duplicate, or omit requests. Consume
+                       a shared occurrence at most once before reusing its slot. *)
+                    fun request embed vs fxy u =
                       let
-                        val slots = Unsynchronized.ref (take w xs ~~ take w ss)
-                        fun request vs fxy u =
-                          let
-                            val s = AList.lookup pointer_eq (!slots) u
-                            val _ = slots := AList.delete pointer_eq u (!slots)
-                          in term th (vs,env) s true fxy u end
-                        val head = case print of
-                            Plain_printer s => if w = 0 then str s else
-                              call (str s) (map2 (sub o SOME) (take w ss) (take w xs))
-                          | Complex_printer p => p request th vars fx (take w xs ~~ take w dom)
-                      in if w = m then head else invoke head (map2 (sub o SOME)
-                        (take (m-w) (drop w ss)) (drop w xs)) end
-                  in if native_if andalso f = if_c andalso m = 3 then
-                      grouped (cond (sub NONE (hd xs)) (sub expected (nth xs 1)) (sub expected (nth xs 2)))
-                    else if native_pair andalso f = pair_c andalso m = 2 then args (arguments ())
-                    else case syntax of SOME (_,print) =>
-                      let
-                        val doc = mapped_app print
-                        val out = if m < n then arrow_shape (drop m ds) r else r
-                        val typed = (case range of k `%% (_::_) =>
-                          if m = n andalso is_some (tyco_syntax k) then annotate vars out doc else doc
-                          | _ => doc)
-                      in deliver out typed end
-                    | NONE =>
-                      if is_some (lookup f) then construct f r (arguments ())
-                      else
-                        let
-                          val generics = map (fn SOME s => shape_ty s | NONE => str "_") types
-                          val (args,more) = chop (length ds) (arguments ())
-                          val head = case method of
-                              NONE => if Tab.defined functions sym then cat [str (name sym), fish generics]
-                                else error ("Unresolved Rust constant " ^ f)
-                            | SOME (p,cl,recv,_,_) => cat [str "<",shape_ty recv,
-                                str (" as " ^ trait cl ^ ">::" ^ base (Constant p))]
-                        in deliver (consume (length more) r) (apply_groups (call head args) r more) end
-                  end
+                        val s = case AList.lookup pointer_eq (!pending) u of
+                            NONE => AList.lookup pointer_eq slots u
+                          | SOME a => (pending := AList.delete pointer_eq u (!pending); SOME a)
+                      in embed (term th (vs,env) s true fxy u) end
+                    val head = case (h,print) of
+                        (_,Plain_printer s) => if prefix = 0 then str s else
+                          call (str s) (map2 (sub o SOME) ds front)
+                      | (IConst {dom,...},Complex_printer p) =>
+                          (case fact (Constant f) of
+                            SOME (Mapping.Operation (Mapping.Associated (path,m))) =>
+                              call (cat [path_doc path,str ("::" ^ m)])
+                                (map2 (fn d => term th ctx (SOME d) true NOBR) ds front)
+                          | _ => opaque (fn embed => p (request embed) th vars fx (front ~~ take prefix dom)))
+                      | _ => error "Expected mapped constant"
+                  in apply_groups head groups (map2 (sub o SOME) more rest) end
+              in case dispatch of
+                  Expand n => closure false th ctx wanted
+                    (case h of IConst c => saturated_application n (c,xs) | _ => t)
+                | Abort => abort vars wanted (sub NONE (hd xs))
+                | Conditional => grouped (cond (sub NONE (hd xs))
+                    (sub (SOME wanted) (nth xs 1)) (sub (SOME wanted) (nth xs 2)))
+                | Product => args (arguments ())
+                | Mapped (f,print,typed) =>
+                    let val doc = requires (packages (Constant f)) (registered f print)
+                    in result (if typed then annotate vars produced doc else doc) end
+                | Construct f => construct f produced (arguments ())
+                | Direct (sym,types) =>
+                    let val generics = map (fn SOME s => shape_ty s | NONE => str "_") types
+                    in ordinary (cat [name sym,fish generics]) end
+                | Project (p,cl,recv) => ordinary (cat [str "<",shape_ty recv,
+                    str " as ",trait cl,str (">::" ^ base (Constant p))])
+                | Indirect s =>
+                    let val callee = case h of IVar (SOME v) => str (lookup_var vars v)
+                          | _ `|=> _ => closure true th ctx s h
+                          | _ => term th ctx (SOME s) true NOBR h
+                    in result (apply_groups callee groups (arguments ())) end
               end
           in case t of
             IVar (SOME x) => deliver (the (Symtab.lookup env x)) (clone (lookup_var vars x))
@@ -1256,23 +1473,10 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                 in case expected of SOME s => annotate vars s e
                  | NONE => (case recovered env t of SOME u => annotate vars (default u) e | NONE => e) end
               else
-                let val s = refine (default typ) (producer [] env scrut)
+                let val s = refine (default typ) (producer env scrut)
                 in grouped (rows ctx expected [s] [sub (SOME s) scrut]
                   (map (fn (p,b) => prune (([p],b),th)) clauses)) end
-          | _ => (case unfold_app t of
-              (IConst c,xs) => app c xs
-            | (h,xs) =>
-                let
-                  val s = known env h
-                  val (ds,r) = flat_shape s
-                  val n = length xs
-                in if n < length ds then eta (actual (arrow_shape (drop n ds) r))
-                  else
-                    let val callee = (case h of IVar (SOME v) => str (lookup_var vars v)
-                          | _ `|=> _ => closure true th ctx s h
-                          | _ => term th ctx (SOME s) true NOBR h)
-                    in deliver r (apply_groups callee s (map2 (sub o SOME) ds xs)) end
-                end)
+          | _ => uncurry app (unfold_app t)
           end
         and closure immediate th (vars,env) (s as Fn (ds,r)) t =
           let
@@ -1301,7 +1505,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             val env' = fold2 bind_pat ps ds env
             val params = map2 (fn (p,_) => fn a => cat [p,str ": ",shape_ty a]) pats ds
             val body = tail_body th (vs',env') r b
-            val lambda = cat [str "Rc::new(move |",join ", " params,str "|",
+            val lambda = cat [rc,str "::new(move |",join ", " params,str "|",
               if immediate then str "" else cat [str " -> ",shape_ty r],str " ",braces [body],
               str ")",if immediate then str "" else cat [str " as ",shape_ty s]]
           in block pre lambda end
@@ -1314,7 +1518,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             val (bindings,body) = unfoldr step t
             fun bind_one ((p,typ),u) (vs,scope) =
               let
-                val s = refine (default typ) (producer [] scope u)
+                val s = refine (default typ) (producer scope u)
                 val doc = term th (vs,scope) (SOME s) false NOBR u
                 val ((pat,_),vs') = pattern p vs
               in (let_value pat doc,(vs',bind_pat p s scope)) end
@@ -1366,15 +1570,15 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             predicates,braces [body]] end
         fun where_doc [] = str ""
           | where_doc docs = cat [str "where ",join ", " docs,str " "]
-        fun bound (v,cs) = str (upper v ^ ": " ^ bounds cs)
-        fun compound bs = map (fn (t,c) => cat [ty t,str (": " ^ trait c)]) bs
+        fun bound (v,cs) = cat [str (upper v ^ ": "),bounds cs]
+        fun compound bs = map (fn (t,c) => cat [ty t,str ": ",trait c]) bs
         fun tagged [] p = p
           | tagged _ p = lines [str "// @isabelle2rust:compound_where",p]
         fun function () =
           let
             val ((declared,typ),eqs,k) = the (Tab.lookup functions sym)
             val (vs,bs) = the (Tab.lookup function_bounds sym)
-            val (dom,_) = unfold_fun_n k typ
+            val (ds,ret) = the (Tab.lookup signatures sym)
             val f = case sym of Constant f => f | _ => base sym
             val head = "pub fn " ^ base sym
             val generics = generic (map (str o upper) (tyvars typ))
@@ -1385,113 +1589,88 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
             val sorted = length (filter_out (null o snd) declared)
             val doc = if null eqs andalso sorted > 0 then
                 let
-                  val ts = take (k + sorted) (dom @ [snd (unfold_fun typ)])
+                  val ts = take (k + sorted) (map erase ds @ [snd (unfold_fun typ)])
                   val ps = map_index (fn (i,t) => typed ("x" ^ string_of_int i) (ty t)) ts
                 in cat [str head,generics,args ps,str " -> ! ",predicates,braces [panic]] end
-              else binding head generics predicates (map default dom) (the (result [] sym)) eqs (K panic)
+              else binding head generics predicates ds ret eqs (K panic)
           in tagged bs doc end
 
-        fun implementation id k cl sources =
+        fun implementation id cl =
           let
             val (vs,bs) = the (Tab.lookup impl_bounds id)
-            val recv = carrier k vs
-            val (self,(_,ms)) = class_info cl
-            fun method (p,d) =
+            val (recv,ms) = the (Tab.lookup implementations id)
+            fun method (p,ds,r,body) =
               let
-                val (ds,r) = method_signature self d recv
-                val source = AList.lookup (op =) sources p
-                val eqs = case source_for id p of
-                    SOME ((_,ty),rows,_) => method_rows self d vs ty ds r rows
-                  | NONE => []
-                fun missing () =
-                  (case (ds,AList.lookup (op =) constructor_methods (id,p)) of
-                    ([],SOME f) => construct f r []
+                val eqs = case body of Equations rows => rows | _ => []
+                fun fallback _ = (case body of
+                    Constructor f => construct f r []
+                  | Native c =>
+                      let
+                        val xs = Name.invent Name.context "x" (length ds)
+                        val ctx = (intro_vars xs (make_vars reserved),Symtab.make (xs ~~ ds))
+                      in term NONE ctx (SOME r) false NOBR (IConst c `$$ map (IVar o SOME) xs) end
                   | _ => str ("panic!(\"unimplemented instance method: " ^ p ^ "\")"))
-                fun fallback docs =
-                  (case source of
-                    SOME (c as {sym=Constant f,...}) =>
-                      if is_some (const_syntax f) andalso is_some (tyco_syntax k) then
-                        let
-                          val xs = Name.invent Name.context "x" (length ds)
-                          val ctx = (intro_vars xs (make_vars reserved),Symtab.make (xs ~~ ds))
-                        in term NONE ctx (SOME r) false NOBR (IConst c `$$ map (IVar o SOME) xs) end
-                      else missing ()
-                  | _ => missing ())
               in binding ("fn " ^ base (Constant p)) (str "") (str "") ds r eqs fallback end
-          in tagged bs (cat [str "impl",generic (map bound vs),str (" " ^ trait cl ^ " for "),
+          in tagged bs (cat [str "impl",generic (map bound vs),str " ",trait cl,str " for ",
             shape_ty recv,str " ",where_doc (compound bs),braces (map method ms)]) end
         fun trait_decl cl =
           let
             val (self,(_,ms)) = class_info cl
-            val supers = space_implode " + " (map trait (parents cl))
-            val inherit = if supers = "" then "" else ": " ^ supers
+            val inherit = case map trait (parents cl) of
+                [] => str "" | ts => cat [str ": ",join " + " ts]
             fun proto (p,d) =
               let val (ds,r) = method_signature self d (V "$Self")
               in cat [str ("fn " ^ base (Constant p)),
                 args (map_index (fn (i,s) => typed ("x" ^ string_of_int i) (shape_ty s)) ds),
                 str " -> ", shape_ty r,str " where Self: Sized;"] end
             val id = trait cl
-            val decl = cat [str ("pub trait " ^ id ^ inherit ^ " "), braces (map proto ms)]
-          in if null ms then lines [decl,str ("impl<T" ^ inherit ^ "> " ^ id ^ " for T {}")]
+            val decl = cat [str "pub trait ",id,inherit,str " ", braces (map proto ms)]
+          in if null ms then lines [decl,cat [str "impl<T",inherit,str "> ",id,str " for T {}"]]
             else decl end
       in case item of
           Original (Fun _) => function ()
         | Original (Datatype (vs,cs)) => data_decl base ty (case sym of Type_Constructor k => k
             | _ => error "Expected type symbol") vs cs layout
         | Original (Class _) => trait_decl (case sym of Type_Class c => c | _ => error "Expected class")
-        | Implementation (id as Class_Instance (k,cl)) =>
-            implementation id k cl (snd (the (Tab.lookup instances id)))
+        | Implementation (id as Class_Instance (_,cl)) => implementation id cl
         | _ => error "Unsupported Rust item" end)
 
-    fun coherent ((cl,_),ids) =
-      let
-        fun body id = Pretty.unformatted_string_of (render [] (id,Implementation id))
-      in case ids of a::b::rest =>
-          if forall (equal (body a) o body) (b::rest) then ()
-          else error ("cannot merge distinct instances of " ^ cl)
-        | _ => () end
-    val _ = List.app coherent groups
-    fun render_at prefix (sym,(_,items)) =
-      Thread_Data.setmp paths (SOME (request prefix))
-        (lines o map (fn item => render prefix (sym,item))) items
+
+    (* Namespace traversal constructs documents bottom up. Resolving a child
+       seals its imports; only Cargo requirements flow to its parent. *)
+    fun statement prefix (sym,(_,items)) =
+      ("",decorate lexical (lines (map (fn item => translate prefix (sym,item)) items)))
     fun print_module prefix m _ children =
       let
-        val items = map snd children
-        val text = Pretty.unformatted_string_of (lines items)
-        fun uses s = String.isSubstring s text
-        val uses_big = uses "num_bigint" orelse uses "BigInt::"
-        val paths = imports prefix @
-          (if uses "Rc::" orelse uses "Rc<" then ["std::rc::Rc"] else []) @
-          (if uses "PhantomData" then ["std::marker::PhantomData"] else []) @
-          (if uses_big then ["num_bigint::*","num_traits::sign::Signed as _"] else [])
-        val body = lines (map (fn p => str ("use " ^ p ^ ";")) (sort_strings paths) @ items)
-      in (m, if length prefix = 1 then body else cat [str ("pub mod " ^ m ^ " "), braces [body]]) end
-    fun generate () =
-      let
-        val _ = retry := false
-        val modules = Code_Namespace.print_hierarchical {print_module = print_module,
-          print_stmt = fn p => pair "" o lexical o render_at p, lift_markup = apsnd} hierarchical_program
-      in if !retry then generate () else modules end
-    val modules = generate ()
-    val raw = map (apsnd (fn p => lines [str "// @isabelle2rust:raw_code_module", p])) includes
-    val produced = raw @ modules
+        val items = lines (map snd children)
+        val (paths,ps) = demands items (Symtab.empty,[])
+        val (resolve,imports) = resolution prefix paths
+        val uses = map (fn p => str ("use " ^ p ^ ";")) imports
+        val body = lines (uses @ [raw (emit resolve items)])
+        val doc = if length prefix = 1 then body else cat [str ("pub mod " ^ m ^ " "), braces [body]]
+      in (m,requires ps doc) end
+    val modules = Code_Namespace.print_hierarchical {print_module = print_module,
+      print_stmt = statement, lift_markup = apsnd o decorate} hierarchical_program
+    val raw_modules = map (fn (m,p) => (m,requires (packages (Module m))
+      (lines [str "// @isabelle2rust:raw_code_module", raw p]))) includes
+    val produced = raw_modules @ modules
     val empty_modules = subtract (op =) (map fst produced) (Symtab.keys (local_names []))
     val files = produced @ map (rpair (str "")) empty_modules
     val names = rev (distinct (op =) (map fst files))
     val lib = lines (map (fn m => str ("pub mod " ^ m ^ ";")) names)
-    fun uses s = exists (String.isSubstring s o Pretty.unformatted_string_of o snd) files
-    val big = uses "num_bigint"
+    val selected = snd (fold (demands o snd) files (Symtab.empty,[]))
+    val uses = member (op =) selected
     val dependencies =
       if not (null dependencies_override) then dependencies_override
-      else (if big then ["num-bigint = \"0.4.6\""] else []) @
-        (if big orelse uses "num_traits" then ["num-traits = \"0.2.19\""] else []) @
-        (if uses "dashu_int" then ["dashu-int = \"0.4\""] else [])
+      else (if uses Mapping.BigInt then ["num-bigint = \"0.4.6\""] else []) @
+        (if uses Mapping.BigInt orelse uses Mapping.NumTraits then ["num-traits = \"0.2.19\""] else []) @
+        (if uses Mapping.Dashu then ["dashu-int = \"0.4\""] else [])
     val manifest = lines (map str (["[package]", "name = \"isabelle_exported\"",
       "version = \"0.1.0\"", "edition = \"2024\"", "", "[lints.rust]",
       "unused = \"allow\"", "nonstandard_style = \"allow\"",
       "unreachable_patterns = \"allow\"", "", "[dependencies]"] @ dependencies))
-  in (Code_Target.Hierarchy ((["Cargo.toml"], manifest) :: (["src", "lib.rs"], lib) ::
-      map (apfst (fn m => ["src", m ^ ".rs"])) files), try (deresolver [])) end
+  in (Code_Target.Hierarchy ((["Cargo.toml"], qualified manifest) :: (["src", "lib.rs"], qualified lib) ::
+      map (fn (m,d) => (["src", m ^ ".rs"], qualified d)) files), try (deresolver [])) end
 
 fun literal s =
   let fun esc #"\"" = "\\\""
@@ -1508,7 +1687,7 @@ fun number n =
 val serializer : Code_Target.serializer = Code_Target.parse_args (Scan.succeed ()) #> K (serialize [])
 val literals = Literals {literal_string = literal, literal_numeral = number,
   literal_list = enum ";" "[" "]", infix_cons = (6, "::")}
-fun arrow print _ [a, b] = fn_type [print NOBR a] (print NOBR b)
+fun arrow print _ [a, b] = Code_Printer.enclose "Rc<dyn Fn(" ">" [print NOBR a, Code_Printer.str ") -> ", print NOBR b]
   | arrow _ _ _ = error "Invalid function type"
 val keywords = ["extern crate", "if let"] @ space_explode " "
   ("async await dyn gen Self abstract alignof and any as assert become begin box break case chan " ^

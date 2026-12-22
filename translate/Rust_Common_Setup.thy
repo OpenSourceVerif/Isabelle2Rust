@@ -63,4 +63,16 @@ lemma source_bigint_sub_code [code]:
   unfolding integer_of_num_def
   by (rule integer_eqI; simp only: Code_Numeral.sub.rep_eq minus_integer.rep_eq int_of_integer_numeral)
 
+setup \<open>
+  Rust_Mapping.declare (Code_Symbol.Type_Constructor \<^type_name>\<open>prod\<close>) Rust_Mapping.Tuple
+  #> Rust_Mapping.declare (Code_Symbol.Constant \<^const_name>\<open>Product_Type.Pair\<close>)
+    (Rust_Mapping.Operation Rust_Mapping.Pair)
+  #> Rust_Mapping.declare (Code_Symbol.Constant \<^const_name>\<open>HOL.If\<close>)
+    (Rust_Mapping.Operation Rust_Mapping.Conditional)
+  #> Rust_Mapping.declare (Code_Symbol.Constant \<^const_name>\<open>Code.abort\<close>)
+    (Rust_Mapping.Operation Rust_Mapping.Abort)
+  #> Rust_Mapping.declare (Code_Symbol.Type_Constructor \<^type_name>\<open>bool\<close>)
+    (Rust_Mapping.Carrier (Rust_Mapping.path "bool"))
+\<close>
+
 end

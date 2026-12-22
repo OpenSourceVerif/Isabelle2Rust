@@ -4,6 +4,14 @@ begin
 
 code_printing code_module Rust_Numbers \<rightharpoonup> (Rust) \<open>
 use dashu_int::{IBig, UBig};
+pub type Integer = IBig;
+pub type Nat = UBig;
+
+#[repr(transparent)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Int(pub Integer);
+pub fn integer_of_int(x: Int) -> Integer { x.0 }
+
 pub fn natural(x: IBig) -> UBig { UBig::try_from(x).unwrap_or(UBig::ZERO) }
 pub fn signed(x: UBig) -> IBig { x.into() }
 pub fn subtract(x: UBig, y: UBig) -> UBig { if x >= y { x - y } else { UBig::ZERO } }
@@ -32,7 +40,6 @@ setup \<open>Rust_Numeric.literals (fn _ => fn n =>
 
 code_printing
   type_constructor integer \<rightharpoonup> (Rust) "dashu'_int::IBig"
-| type_constructor int \<rightharpoonup> (Rust) "dashu'_int::IBig"
 | type_constructor nat \<rightharpoonup> (Rust) "dashu'_int::UBig"
 | constant "0 :: integer" \<rightharpoonup> (Rust) "dashu'_int::IBig::ZERO"
 | constant "1 :: integer" \<rightharpoonup> (Rust) "dashu'_int::IBig::ONE"
@@ -41,17 +48,14 @@ code_printing
 | constant "minus :: integer \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infixl 9 "-"
 | constant "uminus :: integer \<Rightarrow> _" \<rightharpoonup> (Rust) "!(- _)"
 | constant "abs :: integer \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::absolute'(_')"
-| constant "0 :: int" \<rightharpoonup> (Rust) "dashu'_int::IBig::ZERO"
-| constant "1 :: int" \<rightharpoonup> (Rust) "dashu'_int::IBig::ONE"
-| constant "plus :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infixl 9 "+"
-| constant "times :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infixl 10 "*"
-| constant "minus :: int \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infixl 9 "-"
-| constant "uminus :: int \<Rightarrow> _" \<rightharpoonup> (Rust) "!(- _)"
-| constant "abs :: int \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::absolute'(_')"
 | constant "0 :: nat" \<rightharpoonup> (Rust) "dashu'_int::UBig::ZERO"
 | constant "1 :: nat" \<rightharpoonup> (Rust) "dashu'_int::UBig::ONE"
 | constant "plus :: nat \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infixl 9 "+"
 | constant "times :: nat \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) infixl 10 "*"
 | constant "minus :: nat \<Rightarrow> _ \<Rightarrow> _" \<rightharpoonup> (Rust) "!crate::Rust'_Numbers::subtract'(_, _')"
+
+setup \<open>
+  Rust_Mapping.numeric [Rust_Mapping.Dashu] "dashu_int::IBig" "dashu_int::UBig"
+\<close>
 
 end
