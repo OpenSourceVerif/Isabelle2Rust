@@ -148,17 +148,39 @@ fun term_key (IConst {sym, ...}) = Code_Symbol.marker sym
   | term_key (_ `|=> (b, _)) = term_key b
   | term_key (ICase {term, ...}) = term_key term
 
-fun term_memo step =
+(* Generated tables can have thousands of unrelated nodes with the same
+   head. For pure or idempotent queries, keep the last few results per head
+   and retain subtrees that would be expensive to recompute. Charge work
+   already covered by a retained descendant only to that descendant.
+   Rebuilding terms requires exact sharing, so retain every result there. *)
+fun memo_iterm retain_all step =
   let
-    val buckets = Unsynchronized.ref Symtab.empty
+    val recent = Unsynchronized.ref Symtab.empty
+    val saved = Unsynchronized.ref Symtab.empty
+    val work = Unsynchronized.ref 0
+    fun find tab key t = AList.lookup pointer_eq (Symtab.lookup_list (!tab) key) t
     fun go t =
       let val key = term_key t
-      in case AList.lookup pointer_eq (Symtab.lookup_list (!buckets) key) t of
+      in case find recent key t of
         SOME y => y
-      | NONE => let val y = step go t
-          in buckets := Symtab.cons_list (key, (t, y)) (!buckets); y end
+      | NONE => (case find saved key t of
+          SOME y => y
+        | NONE =>
+            let
+              val outer = !work
+              val _ = work := 0
+              val y = step go t
+              val cost = !work + 1
+              val keep = retain_all orelse cost >= 256
+              val _ = work := outer + (if keep then 0 else cost)
+              val _ = if keep then saved := Symtab.cons_list (key, (t,y)) (!saved)
+                else recent := Symtab.map_default (key, [])
+                  (fn xs => (t,y) :: take 7 xs) (!recent)
+            in y end)
       end
   in go end
+
+fun term_memo step = memo_iterm false step
 
 fun walk include_primitive visit t init =
   let
@@ -498,13 +520,14 @@ fun data_decl name ty k vs cs layout =
 
 type equation = (iterm list * iterm) * thm option
 fun active eqs = map_filter (fn (e, (th, true)) => SOME (e, th) | _ => NONE) eqs
-fun prune ((ps, b), th) =
-  let
-    val used = add_distinct_varnames b []
-    fun pat (IVar (SOME x)) = if member (op =) used x then IVar (SOME x) else IVar NONE
-      | pat (a `$ u) = pat a `$ pat u
-      | pat p = p
-  in ((map pat ps, b), th) end
+fun prune (row as (([], _), _)) = row
+  | prune ((ps, b), th) =
+      let
+        val used = add_distinct_varnames b []
+        fun pat (IVar (SOME x)) = if member (op =) used x then IVar (SOME x) else IVar NONE
+          | pat (a `$ u) = pat a `$ pat u
+          | pat p = p
+      in ((map pat ps, b), th) end
 fun normalize (vs, ty) [(([], t), th)] =
       (case ty of
         "fun" `%% [_, _] =>
@@ -533,7 +556,7 @@ fun align sub =
       | visit go (ICase {term,typ=t,clauses,primitive}) = ICase {term=go term,typ=typ t,
           clauses=map (apply2 go) clauses,primitive=go primitive}
       | visit _ t = t
-  in term_memo visit end
+  in memo_iterm true visit end
 
 fun method_rows self d vs ty ds r eqs =
   let
