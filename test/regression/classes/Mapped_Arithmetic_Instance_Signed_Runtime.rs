@@ -1,3 +1,6 @@
+use num_bigint::BigInt;
+type Operand = BigInt;
+
 // Append only for exports whose source includes signed integer operations.
 #[test]
 fn signed_native_dictionary_operations_preserve_signs() {

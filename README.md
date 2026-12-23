@@ -15,10 +15,16 @@ The project was tested with:
 
 **Software dependencies**
 
-- Isabelle/HOL 2025
+- Isabelle/HOL 2025 with the [read-only Code_Target interface](test/afp-Isabelle2025/tools/native_patch.py)
 - Rust 1.94.0
 - Python 3 (3.9.6 on the macOS test machine)
 - OCaml: 4.11.2 on Linux; 4.14.2 on macOS (Apple Silicon)
+
+The Rust backend uses `Code_Target.get_printings` to associate metadata with
+the active Isabelle syntax registration. The [AFP installer](test/afp-Isabelle2025/setup/install.py)
+applies this interface. For an existing installation, use the repository's
+[patch and heap rebuild script](test/afp-Isabelle2025/setup/patch_isabelle.py)
+with the [AFP configuration](test/afp-Isabelle2025/README.md) before loading Rust_Target.
 
 ## 2. Repository Structure
 
@@ -181,7 +187,40 @@ make gen DIR=test/example Name=RBT_Test
 
 | Component | Implementation |
 | --- | --- |
-| Code Translation | Core translator: [`translate/code_rust.ML`](translate/code_rust.ML); code adaptations: [`translate/Rust_Base_Setup.thy`](translate/Rust_Base_Setup.thy), [`translate/Rust_BigInt_Setup.thy`](translate/Rust_BigInt_Setup.thy), and [`translate/Rust_Checked128_Setup.thy`](translate/Rust_Checked128_Setup.thy) |
+| Rust target | [Thingol translation](translate/code_rust.ML) and [target registration](translate/Rust_Target.thy) |
+| Default mappings | [Rust_Base_Setup](translate/Rust_Base_Setup.thy) gives `nat`, `int` and `integer` distinct BigInt-backed types. [Rust_Source_Integer_BigInt_Setup](translate/Rust_Source_Integer_BigInt_Setup.thy) leaves the choice of `nat` representation to the importing theory. |
+| Numeric profiles | [BigInt](translate/Rust_BigInt_Setup.thy), [Checked128](translate/Rust_Checked128_Setup.thy) and [Dashu](translate/Rust_Dashu_Setup.thy) share [integer operations](translate/Rust_Numeric_Setup.thy). Each uses `Rust_Numbers::Int(integer)` for HOL `int`. The underlying `integer` and `nat` types are respectively `BigInt` and `BigUint`, `i128` and `u128`, or `IBig` and `UBig`. |
+| Machine words | Import `Rust_BigInt_WordU128_Setup` or `Rust_Checked128_WordU128_Setup` for [words from 1 to 128 bits](translate/Rust_Word_Setup.thy). |
+
+### 5.2 Stage-1 validation
+
+```bash
+make mapping-tests
+make hol-stress STAGE1_ONLY=1
+make macro_sbpf STAGE1_ONLY=1
+make micro_sbpf STAGE1_ONLY=1 X=10000
+make x64 STAGE1_ONLY=1 X=10000
+```
+
+`mapping-tests` runs `make gen` for each mapping example and regression, then runs
+the existing Rust assertions and operand checks. Run one directory with
+`make mapping-tests DIR=test/regression/classes`. Each directory's `tests.mk`
+lists its theories in `MAPPING_TESTS`. Use `EXPORTS.<theory>` for crates other
+than the default single `export1`, `RUNTIME.<theory>.<export>` for ordered Rust
+test fragments, and `PARENT.<theory>` for an AFP parent session. The same
+parent selection applies to `make gen`.
+
+AFP-specific code equations live
+alongside their tests in [numerics](test/regression/numerics) and [types](test/regression/types).
+The first run may build the required AFP parent sessions and fetch Cargo dependencies.
+Set `CARGO_NET_OFFLINE=true` to use a populated Cargo cache.
+
+`hol-stress` compiles both the standard and binary-natural wildcard exports.
+The differential tests use the BigInt profile. SBPF runs the OCaml and Rust
+exports on the same programs and instruction inputs. x64 checks both exports
+against a native x86-64 CPU. Set `OCAML_VERSION` to match `ocamlopt -version`.
+The x64 build accepts `X64_ISABELLE_THREADS`, `X64_ISABELLE_MAX_HEAP` and
+`X64_ISABELLE_JAVA_HEAP` (heap sizes in MiB).
 
 ## 6. Stage-2: Code Optimization
 

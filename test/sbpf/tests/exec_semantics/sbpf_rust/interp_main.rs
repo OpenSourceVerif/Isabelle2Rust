@@ -14,7 +14,7 @@ use isabelle_exported::Interp_test::{bpf_interp_test, List};
 #[cfg(sbpf_no_bigint)]
 use isabelle_exported::Interp_test::{Int, Num};
 #[cfg(not(sbpf_no_bigint))]
-use num_bigint::BigInt;
+use isabelle_exported::Rust_Numbers::Int;
 use std::env;
 use std::fs;
 use std::hint::black_box;
@@ -226,15 +226,11 @@ fn read_cases(path: &str) -> Vec<Case> {
     JsonParser::new(&src).parse_cases()
 }
 
-#[cfg(not(sbpf_no_bigint))]
-type ExportInt = BigInt;
-#[cfg(sbpf_no_bigint)]
 type ExportInt = Int;
 
-// int64 -> exported BigInt when the BigInt setup is active.
 #[cfg(not(sbpf_no_bigint))]
-fn int_of_i64(n: i64) -> BigInt {
-    BigInt::from(n)
+fn int_of_i64(n: i64) -> Int {
+    Int(n.into())
 }
 
 // The no-adaptation experiment exports Isabelle's binary Num representation.

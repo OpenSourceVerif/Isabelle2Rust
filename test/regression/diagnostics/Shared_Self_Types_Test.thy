@@ -154,7 +154,14 @@ in
 end
 \<close>
 
-export_code free_witness self_witness missing_self_witness
+(* Retain the dictionaries required by the Rust trait assertions. *)
+definition export_witness :: "'a::self_probe itself \<Rightarrow> 'a itself" where
+  "export_witness x = self_witness x"
+definition export_bool_witness :: "bool itself \<Rightarrow> bool itself" where
+  "export_bool_witness x = export_witness x"
+
+export_code export_bool_witness
+  free_witness self_witness missing_self_witness
   self_probe_bool_inst.self_witness_bool
   self_probe_bool_inst.missing_self_witness_bool
   in Rust module_name SharedSelfTypes

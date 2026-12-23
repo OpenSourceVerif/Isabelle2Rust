@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+STAGE1_ONLY = os.environ.get("STAGE1_ONLY") == "1"
 ROOT = Path(__file__).resolve().parents[3]
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -43,8 +44,9 @@ def run_validation() -> tuple[int, str]:
         "--no-print-directory",
         "x64-gen",
         "x64-test",
-        "x64-stage2-test",
     ]
+    if not STAGE1_ONLY:
+        command.append("x64-stage2-test")
     process = subprocess.Popen(
         command,
         cwd=ROOT,
@@ -74,7 +76,10 @@ def parse_results(output: str) -> list[StageResult]:
             "" if ocaml_matches else "not completed",
         )
     ]
-    for index, name in enumerate(("Stage-1 Rust export", "Stage-2 Rust export")):
+    stages = ["Stage-1 Rust export"]
+    if not STAGE1_ONLY:
+        stages.append("Stage-2 Rust export")
+    for index, name in enumerate(stages):
         if index < len(rust_matches):
             passed, failed, panicked = rust_matches[index]
             results.append(
