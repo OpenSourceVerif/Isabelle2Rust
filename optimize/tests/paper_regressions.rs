@@ -270,3 +270,102 @@ fn signature_can_supply_the_result_type_to_a_tail_match() {
     assert!(!s.contains("Some(true)"), "{s}");
     run("typed_tail", &s, "assert_eq!(f(true),None);");
 }
+
+#[test]
+fn computed_pattern_witnesses_and_formatted_panics_survive_printing() {
+    let src = r#"
+pub enum L<A,B> { Left(A), Right(B) }
+pub fn make<A>() -> L<A,bool> { L::Right(true) }
+pub fn direct() -> bool { match make() { L::<u16,_>::Left(_) => false, L::Right(x) => x } }
+pub fn shadow(x:L<u16,bool>) -> bool { let x = make(); match x { L::<u8,_>::Left(_) => false, L::Right(y)=>y } }
+pub fn nested() -> bool { let x = make(); if let L::<u8,_>::Right(y) = x { y } else { false } }
+pub fn tagged() -> bool { match Some(make()) { Some(L::<u16,_>::Right(x)) => x, _=>false } }
+pub fn empty() -> bool { let std::marker::PhantomData::<u16> = std::marker::PhantomData; true }
+pub fn abort(x: &str) { let y=x; panic!("{}", y) }
+pub fn count(x: usize) { let y=x; panic!("{}",y) }
+"#;
+    let caller = r#"
+std::panic::set_hook(Box::new(|_| {}));
+assert!(direct() && nested() && tagged() && empty() && shadow(L::Right(false)));
+let s = String::from("local");
+for (p, expected) in [(std::panic::catch_unwind(||abort(&s)), "local"),(std::panic::catch_unwind(||count(17)), "17")] {
+    assert_eq!(p.unwrap_err().downcast_ref::<String>().unwrap(), expected);
+}"#;
+    run("witness_input", src, caller);
+    for (i, pkg) in [
+        roundtrip(input(src)),
+        optimize(input(src), Options::default()),
+        optimize(input(src), closed()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        run(
+            &format!("witness_{i}"),
+            &pkg.unwrap().files[0].source,
+            caller,
+        );
+    }
+}
+
+#[test]
+fn same_module_factory_and_formatted_abort_are_editable() {
+    let src = r#"
+pub enum L<A,B>{Left(A),Right(B)}
+pub fn f<A,B>(x:L<A,B>)->bool{match make(){L::<A,_>::Left(_)=>true,L::Right(_)=>false}}
+pub fn make<T>()->L<T,bool>{L::Right(true)}
+pub fn abort(x:&str){let y=x; panic!("{}",y)}
+pub fn number(x:u32){panic!("{}",x)}
+"#;
+    for (i, pkg) in [
+        roundtrip(input(src)),
+        optimize(input(src), Options::default()),
+        optimize(input(src), closed()),
+        optimize(
+            input(src),
+            Options {
+                preserve_api: true,
+                ..Options::default()
+            },
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = pkg.unwrap().files.remove(0);
+        assert_eq!((out.parsed, out.raw), (5, 0), "{}", out.source);
+        assert_eq!(out.source.matches("fn make").count(), 1, "{}", out.source);
+        // Only --hol-values changes this public input to a shared reference.
+        let call = if i == 2 {
+            "assert!(!f(&L::<u8,bool>::Right(false)));"
+        } else {
+            "assert!(!f(L::<u8,bool>::Right(false)));"
+        };
+        let check = r#"
+            std::panic::set_hook(Box::new(|_| {}));
+            let s=String::from("owned");
+            let caught=std::panic::catch_unwind(||abort(&s)).unwrap_err();
+            assert_eq!(caught.downcast_ref::<String>(),Some(&s));
+            let caught=std::panic::catch_unwind(||number(42)).unwrap_err();
+            assert_eq!(caught.downcast_ref::<String>().unwrap(),"42");
+        "#;
+        run(
+            &format!("computed_{i}"),
+            &out.source,
+            &format!("{call}{check}"),
+        );
+    }
+}
+
+#[test]
+fn closed_clone_pattern_recovery_respects_scope() {
+    let src = r#"#[derive(Clone)] pub enum Either<A,B>{Left(A),Right(B)}
+pub fn known<A:Clone,B:Clone>(x:Either<A,B>)->bool {match x.clone() {Either::<A,_>::Left(_)=>true,Either::<_,B>::Right(_)=>false}}"#;
+    let out = optimize(input(src), closed()).unwrap().files.remove(0);
+    assert_eq!(out.raw, 0, "{}", out.source);
+    run(
+        "known_clone",
+        &out.source,
+        "assert!(known(&Either::<bool,u8>::Left(true)));",
+    );
+}
