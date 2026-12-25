@@ -21,12 +21,28 @@ fn complexity(t: &Ty, n: u64) -> u64 {
 }
 struct Aliases<'a> {
     symbols: &'a mut Symbols,
+    index: &'a Index,
     module: String,
     known: &'a mut BTreeMap<(String, String), u64>,
     new: Vec<Item>,
     generics: BTreeSet<u64>,
+    placeholders: &'a mut Vec<u64>,
 }
 impl Aliases<'_> {
+    fn generics(&mut self, gs: &List<Gparam>) {
+        for g in vec(gs.clone()) {
+            if let Gparam::GPType(n, _) = g {
+                self.generics.insert(n);
+            }
+        }
+    }
+    fn fields(&mut self, fields: &mut Fields) {
+        match fields {
+            Fields::FUnit => (),
+            Fields::FTuple(ts) => each(ts, |(_, t)| self.position(t)),
+            Fields::FNamed(ts) => each(ts, |(_, (_, t))| self.position(t)),
+        }
+    }
     fn position(&mut self, ty: &mut Ty) {
         if let Ty::TyRef(_, _, t) = ty {
             self.position(t);
@@ -54,9 +70,15 @@ impl Aliases<'_> {
         if !valid {
             return;
         }
-        let names: Vec<_> = (0..used.len())
-            .map(|i| self.symbols.intern(&format!("I2rT{i}")))
-            .collect();
+        // Keep one fresh alphabet per package so alpha-equivalent types still
+        // share a key, without capturing concrete names in the alias body.
+        while self.placeholders.len() < used.len() {
+            self.placeholders.push(
+                self.index
+                    .fresh(self.symbols, format!("I2rT{}", self.placeholders.len())),
+            );
+        }
+        let names = self.placeholders[..used.len()].to_vec();
         let sub = used
             .iter()
             .zip(&names)
@@ -75,11 +97,9 @@ impl Aliases<'_> {
             let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
             });
-            let mut name = format!("I2rComplexTypeH{hash:016x}");
-            while self.symbols.names.contains(&name) {
-                name.push('_');
-            }
-            let id = self.symbols.intern(&name);
+            let id = self
+                .index
+                .fresh(self.symbols, format!("I2rComplexTypeH{hash:016x}"));
             self.known.insert(lookup, id);
             let params = list(
                 names
@@ -140,21 +160,66 @@ impl Visit for Aliases<'_> {
         statements(self, b);
     }
 }
-pub fn apply(mods: &mut Modules, s: &mut Symbols) {
+pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &Index) {
     let mut known = BTreeMap::new();
+    let mut placeholders = Vec::new();
     let snapshot = Symbols::new(&s.table());
     scopes(mods, &snapshot, |m, items| {
         let mut a = Aliases {
+            index,
             symbols: s,
             module: m.into(),
             known: &mut known,
             new: vec![],
             generics: BTreeSet::new(),
+            placeholders: &mut placeholders,
         };
         each(items, |i| {
-            if let Item::IFn(f) = i {
-                a.function(f);
+            match i {
+                Item::IFn(f) => a.function(f),
+                Item::IEnum(_, _, _, gs, _, vs) => {
+                    a.generics(gs);
+                    each(vs, |(_, fs)| a.fields(fs));
+                }
+                Item::IStruct(_, _, _, gs, _, fs) => {
+                    a.generics(gs);
+                    a.fields(fs);
+                }
+                Item::ITrait(_, _, _, gs, _, _, methods) if index.hol_values => {
+                    a.generics(gs);
+                    each(methods, |FnSig::FnSig(_, gs, args, ret, _)| {
+                        let outer = a.generics.clone();
+                        a.generics(gs);
+                        // Self is only available at the use site. Abstract it
+                        // just like a type parameter in a generated trait.
+                        let id = a.symbols.intern("Self");
+                        a.generics.insert(id);
+                        fn abstract_self(ty: &mut Ty, id: u64) {
+                            if matches!(ty, Ty::TySelf) {
+                                *ty = Ty::TyVar(id);
+                            } else {
+                                type_children(ty, |t| abstract_self(t, id));
+                            }
+                        }
+                        let mut position = |t: &mut Ty| {
+                            abstract_self(t, id);
+                            a.position(t);
+                            *t = subst(t, &BTreeMap::from([(id, Ty::TySelf)]));
+                        };
+                        each(args, |(_, t)| position(t));
+                        if let Opt::Some(t) = ret {
+                            position(t);
+                        }
+                        a.generics = outer;
+                    });
+                }
+                Item::IImpl(_, gs, _, _, _, fs) => {
+                    a.generics(gs);
+                    each(fs, |f| a.function(f));
+                }
+                _ => (),
             }
+            a.generics.clear();
         });
         if !a.new.is_empty() {
             {

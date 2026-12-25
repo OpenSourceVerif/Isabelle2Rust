@@ -289,6 +289,9 @@ fn run_exported(c: &Case) -> bool {
         list_of_i64s(&c.lp_std),
         list_of_i64s(&c.lm_std),
         &lc,
+        #[cfg(sbpf_version_borrowed)]
+        &int_of_i64(c.v),
+        #[cfg(not(sbpf_version_borrowed))]
         int_of_i64(c.v),
         int_of_i64(c.fuel),
         int_of_i64(c.result_expected),

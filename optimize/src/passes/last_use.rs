@@ -81,16 +81,27 @@ impl Liveness<'_, '_> {
                     | Ekind::EBinOp(..)
                     | Ekind::EBoxNew(..)
                     | Ekind::ERcNew(..)
-            ) || clone_of(x).is_some();
+            ) || clone_of(x).is_some()
+                || (self.policy.c.index.hol_values
+                    && matches!(
+                        kind(x),
+                        Ekind::ECall(..)
+                            | Ekind::ETraitCall(..)
+                            | Ekind::EIdentity(..)
+                            | Ekind::ECtor(..)
+                    ));
             if !fresh
                 || !self.policy.move_last
-                || !infer(x, &self.policy.facts.types, self.policy.c).is_some_and(|t| {
-                    !matches!(t, Ty::TyRef(..))
-                        && self
-                            .policy
-                            .c
-                            .transparent_clone(&t, &self.policy.clone_params)
-                })
+                || !infer(x, &self.policy.facts.types, self.policy.c).map_or(
+                    self.policy.c.index.hol_values,
+                    |t| {
+                        !matches!(t, Ty::TyRef(..))
+                            && self
+                                .policy
+                                .c
+                                .transparent_clone(&t, &self.policy.clone_params)
+                    },
+                )
             {
                 break;
             }
@@ -244,6 +255,8 @@ impl Liveness<'_, '_> {
                 // Indexing and comparisons borrow the left place while evaluating the right.
                 live.extend(uses(a));
                 self.expr(b, live, allow);
+                // A RHS assignment kills value liveness, not this outstanding loan.
+                live.extend(uses(a));
                 self.expr(a, live, allow);
             }
             EBinOp(Bop::OpAnd | Bop::OpOr, a, b) => {

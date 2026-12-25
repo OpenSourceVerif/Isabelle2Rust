@@ -242,8 +242,8 @@ fn immediate_and_escaping_closures_have_different_borrow_lifetimes() {
         fn now(t:Tree)->bool {(move ||inspect(t.clone()))()}
         fn later(t:Tree)->Rc<dyn Fn()->bool> {Rc::new(move ||inspect(t.clone()))}";
     let out = only(src, Options::default());
-    assert!(out.contains("fn now_borrowed"), "{out}");
-    assert!(!out.contains("fn later_borrowed"), "{out}");
+    assert!(out.contains("fn now(t: &Tree)"), "{out}");
+    assert!(out.contains("fn later(t: Tree)"), "{out}");
 }
 
 #[test]
@@ -376,13 +376,13 @@ fn matching_a_box_in_a_borrowed_node_inspects_its_contents() {
 }
 
 #[test]
-fn overlapping_borrow_and_move_use_the_original_entry() {
+fn overlapping_borrow_and_move_retain_the_temporary() {
     let code = "#[derive(Clone)] pub enum Nat { Z, S(Box<Nat>) }
         pub fn plus(n:Nat,m:Nat)->Nat {match n {Nat::Z=>m,Nat::S(p)=>Nat::S(Box::new(plus(*p,m)))}}
         pub fn twice(x:Nat)->Nat {plus(x.clone(),x)}";
     let result = only(code, Options::default());
     assert!(result.contains("fn plus_borrowed"), "{result}");
-    assert!(result.contains("plus(x.clone(), x)"), "{result}");
+    assert!(result.contains("plus_borrowed(&x.clone(), x)"), "{result}");
 }
 
 #[test]
@@ -416,5 +416,207 @@ fn raw_copy_evidence_requires_an_unconditional_trivial_clone() {
         1,
         "{}",
         pkg.files[0].source
+    );
+}
+
+fn hol() -> Options {
+    Options {
+        hol_values: true,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn closed_export_rewrites_in_place_but_respects_function_values() {
+    let src = "#[derive(Clone)] pub enum T{P(bool,String)}
+        pub fn read(x:T)->bool {match x{T::P(b,_)=>b}}
+        pub fn caller(x:T)->bool {read(x.clone())}";
+    let closed = only(src, hol());
+    assert!(
+        closed.contains("fn read(x: &T)") && !closed.contains("_borrowed"),
+        "{closed}"
+    );
+    let open = only(src, Options::default());
+    assert!(
+        open.contains("fn read(x: T)") && open.contains("fn read_borrowed"),
+        "{open}"
+    );
+    let pinned = only(&format!("{src} pub fn addr()->fn(T)->bool{{read}}"), hol());
+    assert!(
+        pinned.contains("fn read(x: T)") && pinned.contains("fn read_borrowed"),
+        "{pinned}"
+    );
+    assert!(optimize(
+        vec![input("crate", src)],
+        Options {
+            preserve_api: true,
+            ..hol()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn closed_export_respects_a_renamed_call_from_an_opaque_module() {
+    let text="// @isabelle2rust:raw_code_module\nuse crate::read as inspect; pub fn call(t: crate::T) -> bool { inspect(t) }";
+    let files=optimize(vec![input("crate","pub mod raw; #[derive(Clone)] pub enum T{P(bool,String)} pub fn read(x:T)->bool{match x{T::P(b,_)=>b}}"),input("crate::raw",text)],hol()).unwrap().files;
+    assert_eq!(files[1].source, text);
+    assert!(
+        files[0].source.contains("fn read(x: T)"),
+        "{}",
+        files[0].source
+    );
+}
+
+#[test]
+fn closed_generics_reborrow_the_spine_and_materialize_only_the_payload() {
+    let src="#[derive(Clone)] pub enum L<A>{Nil,Cons(A,Box<L<A>>)}
+        pub fn nth<A:Clone>(x:L<A>, n:usize)->A { match x {
+        L::Cons(v,p)=> {let xs=*p; if n==0 {v.clone()}else{nth(xs.clone(),n-1)}}, L::Nil=>panic!() } }";
+    let text = only(src, hol());
+    assert!(
+        text.contains("x: &L<A>") && text.contains("(*v).clone()"),
+        "{text}"
+    );
+    assert_eq!(text.matches(".clone()").count(), 1, "{text}");
+    let generic = "pub fn take<T:Clone>(x:T)->T{x.clone()}";
+    assert!(only(generic, Options::default()).contains("x.clone()"));
+    assert!(!only(generic, hol()).contains("x.clone()"));
+}
+
+#[test]
+fn local_call_only_capture_borrows_until_the_owner_moves() {
+    let src="#[derive(Clone)] pub enum Tree{Leaf(bool),Node(Box<Tree>)}
+        fn read(t:Tree)->bool{match t{Tree::Leaf(b)=>b,Tree::Node(_)=>false}}
+        pub fn twice(t:Tree)->(bool,Tree){let cap=t.clone();let f=move ||read(cap.clone());(f()&&f(),t)}";
+    let text = only(src, Options::default());
+    assert!(
+        text.contains("let cap = &t;") && !text.contains("_borrowed"),
+        "{text}"
+    );
+    assert!(only(
+        src,
+        Options {
+            disable_closure: true,
+            ..Options::default()
+        }
+    )
+    .contains("let cap = t.clone()"));
+    let moved = src
+        .replace("(bool,Tree)", "(Tree,bool)")
+        .replace("(f()&&f(),t)", "(t,f()&&f())");
+    assert!(only(&moved, Options::default()).contains("let cap = t.clone()"));
+}
+
+#[test]
+fn an_immediately_called_rc_can_borrow_a_capture_and_return_the_owner() {
+    let text=only("use std::rc::Rc;
+        #[derive(Clone)] pub enum Tree{Leaf(bool),Node(Box<Tree>)}
+        fn read(t:Tree)->bool {match t{Tree::Leaf(b)=>b,Tree::Node(_)=>false}}
+        pub fn now(t:Tree)->(bool,Tree){((*{let cap=t.clone();Rc::new(move |_:bool|read(cap.clone()))})(true),t.clone())}",Options::default());
+    assert!(
+        text.contains("let cap = &t;") && !text.contains(".clone()"),
+        "{text}"
+    );
+}
+
+#[test]
+fn symbol_remapping_preserves_spelling_and_tuple_indices() {
+    let source = "#[derive(Clone)] pub enum A{K(bool)}
+        pub fn prefill(a:A)->A {a}
+        pub fn view<'a>(pair:&'a (bool,String))->&'a String {&pair.1}";
+    let text = only(source, Options::default());
+    assert!(
+        text.contains("pair.1") && text.contains("fn view<'a>"),
+        "{text}"
+    );
+}
+
+#[test]
+fn qualified_opaque_calls_through_reexports_pin_the_abi() {
+    let opaque =
+        "// @isabelle2rust:raw_code_module\npub fn call(x: crate::T)->bool{crate::api::inspect(x)}";
+    let files=optimize(vec![input("crate","pub mod raw; #[derive(Clone)] pub enum T{P(bool,String)}
+            pub mod api{pub use crate::read as inspect;} pub fn read(t:T)->bool{match t{T::P(b,_)=>b}}"),
+            input("crate::raw",opaque)],hol()).unwrap().files;
+    assert!(
+        files[0].source.contains("fn read(t: T)"),
+        "{}",
+        files[0].source
+    );
+}
+
+#[test]
+fn hol_total_prefix_removes_computed_and_patterned_fallbacks() {
+    let src = r#"
+        fn eq(a:bool,b:bool)->bool {match (a,b) {
+            (x,true)=>x,(x,false)=>!x,(true,y)=>y,(false,y)=>!y
+        }}
+        fn read(x:bool)->bool {match x {
+            true=>false,false=>true,_=>eq(x, x)
+        }}
+    "#;
+    let out = only(src, hol());
+    assert!(
+        !out.contains("=> eq(") && !out.contains("(true, y)"),
+        "{out}"
+    );
+    for options in [
+        Options::default(),
+        Options {
+            disable_match_cleanup: true,
+            ..hol()
+        },
+    ] {
+        let out = only(src, options);
+        assert!(
+            out.contains("eq(x, x)") && out.contains("(true, y)"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn hol_pattern_evidence_does_not_require_a_generic_call_result() {
+    let src = r#"
+        pub enum L<A> { Nil, Cons(A,Box<L<A>>) }
+        pub trait Input: Sized { fn input() -> L<Self>; fn pair() -> (Self,Self); }
+        pub fn complete<A: Input>() -> bool {match <A as Input>::input() {
+            L::Nil => false, L::Cons(_,_) => true,
+            _ => panic!("non-exhaustive match")
+        }}
+        pub fn pair<A: Input>() -> A {match <A as Input>::pair() {
+            (a,_) => a, _ => panic!("non-exhaustive match")
+        }}
+    "#;
+    let out = only(src, hol());
+    assert!(!out.contains("non-exhaustive match"), "{out}");
+    for partial in [
+        src.replace("L::Cons(_,_)", "L::Cons(_,_) if false"),
+        src.replace("L::Nil => false,", ""),
+    ] {
+        let out = only(&partial, hol());
+        assert_eq!(out.matches("non-exhaustive match").count(), 1, "{out}");
+    }
+}
+
+#[test]
+fn hol_retains_reachable_fallbacks_and_mixed_predicates() {
+    let src = r#"
+        pub enum Maybe { None, Some(bool) }
+        fn partial(a:Maybe)->bool {match a {
+            Maybe::Some(true)=>true, Maybe::None=>false, _=>panic!("non-exhaustive match")
+        }}
+        fn correlated(a:bool,b:bool)->bool{match (a,b){
+            (true,true)=>true, (false,false)=>true, _=>panic!("non-exhaustive match")
+        }}
+        fn bounded<T>(x:T)->T where T:Clone+PartialEq { if x==x {x.clone()} else {x} }
+        fn mixed<T>(x:T)->T where T:Clone, (T,T):PartialEq {x.clone()}
+    "#;
+    let out = only(src, hol());
+    assert_eq!(out.matches("non-exhaustive match").count(), 2, "{out}");
+    assert!(
+        out.contains("bounded<T:") && out.contains("PartialEq") && out.contains("where"),
+        "{out}"
     );
 }

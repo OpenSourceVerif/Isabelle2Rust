@@ -77,8 +77,98 @@ fn wrap(text: &str) -> Result<String, String> {
     Ok(layout.output)
 }
 
-pub(super) fn format_printed(text: &str) -> Result<String, String> {
-    let input = wrap(text)?;
+// The verified printer encloses every match subject. A tuple already
+// carries its own parentheses. Never edit literals, macro bodies or raw text.
+fn remove_tuple_parens(text: &str) -> Result<String, String> {
+    fn visit(ts: TokenStream, omit: &mut Vec<usize>) {
+        let mut after_match = false;
+        let mut bang = false;
+        for t in ts {
+            if let TokenTree::Group(g) = &t {
+                if !bang {
+                    if after_match && g.delimiter() == Delimiter::Parenthesis {
+                        let mut inside = g.stream().into_iter();
+                        if let (Some(TokenTree::Group(tuple)), None) =
+                            (inside.next(), inside.next())
+                        {
+                            if tuple.delimiter() == Delimiter::Parenthesis {
+                                omit.push(g.span_open().byte_range().start);
+                                omit.push(g.span_close().byte_range().start);
+                            }
+                        }
+                    }
+                    visit(g.stream(), omit);
+                }
+            }
+            after_match = matches!(&t,TokenTree::Ident(id) if id=="match");
+            bang = matches!(&t,TokenTree::Punct(p) if p.as_char()=='!');
+        }
+    }
+    let mut omit = Vec::new();
+    visit(
+        text.parse()
+            .map_err(|e| format!("invalid printer tokens: {e}"))?,
+        &mut omit,
+    );
+    omit.sort_unstable();
+    let mut result = String::with_capacity(text.len());
+    let mut start = 0;
+    for i in omit {
+        result.push_str(&text[start..i]);
+        start = i + 1;
+    }
+    result.push_str(&text[start..]);
+    Ok(result)
+}
+// Preserve arithmetic grouping inside bitwise expressions. Only visit
+// printed Rust syntax, never raw fragments, literals or macro tokens.
+fn group_arithmetic(mut text: String) -> String {
+    use syn::{
+        spanned::Spanned,
+        visit::{self, Visit},
+        BinOp, Expr, ExprBinary,
+    };
+    struct Groups(Vec<(usize, char)>);
+    impl<'ast> Visit<'ast> for Groups {
+        fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
+            if matches!(
+                e.op,
+                BinOp::BitAnd(_)
+                    | BinOp::BitOr(_)
+                    | BinOp::BitXor(_)
+                    | BinOp::Shl(_)
+                    | BinOp::Shr(_)
+            ) {
+                for child in [&*e.left, &*e.right] {
+                    if matches!(child,Expr::Binary(x) if matches!(x.op,BinOp::Add(_)|BinOp::Sub(_)|BinOp::Mul(_)|BinOp::Div(_)|BinOp::Rem(_)))
+                    {
+                        let span = child.span().byte_range();
+                        self.0.extend([(span.start, '('), (span.end, ')')]);
+                    }
+                }
+            }
+            visit::visit_expr_binary(self, e);
+        }
+    }
+    if text.contains(['&', '|', '^']) || text.contains("<<") || text.contains(">>") {
+        if let Ok(file) = syn::parse_file(&text) {
+            let mut groups = Groups(Vec::new());
+            groups.visit_file(&file);
+            groups.0.sort_unstable();
+            for (i, ch) in groups.0.into_iter().rev() {
+                text.insert(i, ch);
+            }
+        }
+    }
+    text
+}
+pub(super) fn format_printed(text: &str, preserve_api: bool) -> Result<String, String> {
+    let text = if preserve_api {
+        text.to_owned()
+    } else {
+        group_arithmetic(remove_tuple_parens(text)?)
+    };
+    let input = wrap(&text)?;
     let mut child = Command::new("rustfmt")
         .env("RUSTUP_TOOLCHAIN", "1.94.0")
         .args([
@@ -137,7 +227,7 @@ mod tests {
             wrapped.parse::<TokenStream>().unwrap().to_string(),
             source.parse::<TokenStream>().unwrap().to_string()
         );
-        let formatted = format_printed(&source).unwrap();
+        let formatted = format_printed(&source, false).unwrap();
         assert!(formatted.contains(literal));
         assert!(formatted.contains("b'{'"));
         assert!(formatted.lines().all(|line| line.len() < 240));

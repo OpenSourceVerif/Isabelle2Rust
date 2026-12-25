@@ -26,6 +26,7 @@ struct Rewrite<'a, 'b> {
     prefer: bool,
     safe: bool,
     costly: bool,
+    materialized: Vec<u64>,
 }
 impl Rewrite<'_, '_> {
     fn cloneable(&self, t: &Ty) -> bool {
@@ -70,7 +71,13 @@ impl Rewrite<'_, '_> {
             self.safe = false;
             return;
         }
-        if matches!(need, Need::Consume | Need::Return) {
+        self.materialized.push(id);
+        // Returning a generic leaf from a shared HOL structure costs one
+        // payload clone, independent of the length of the traversed spine.
+        let leaf = self.c.index.hol_values
+            && !self.roots.contains(&id)
+            && generic_id(t).is_some_and(|p| self.generic_clone.contains(&p));
+        if need == Need::Consume || (need == Need::Return && !leaf) {
             self.costly = true;
         }
         *e = cloned(tree(Ekind::EUnOp(Uop::OpDeref, Box::new(e.clone()))));
@@ -136,39 +143,57 @@ impl Rewrite<'_, '_> {
         match node(e) {
             ECall(f, _, args) => {
                 let target = self.c.index.function(self.c.module, f, self.c.symbols);
-                let positions =
-                    target
-                        .as_ref()
-                        .and_then(|k| self.modes.get(k))
-                        .filter(|selected| {
-                            // A new argument loan lasts through all subsequent arguments.
-                            // Keep the original entry when a later evaluation could move or mutate that place.
-                            let mut later = BTreeSet::new();
-                            for (i, arg) in vec(*args.clone()).iter().enumerate().rev() {
-                                let place = clone_of(arg).unwrap_or(arg);
-                                if selected.contains(&i) && !uses(place).is_disjoint(&later) {
-                                    return false;
-                                }
-                                if !selected.contains(&i) || local(place).is_none() {
-                                    later.extend(uses(arg));
-                                }
+                // For in-place rewrites retain the caller's spelling (including
+                // re-exports). A new sibling requires an accessible definition path.
+                let mut positions = target
+                    .as_ref()
+                    .filter(|k| {
+                        !self.names.contains_key(*k)
+                            || self.c.index.can_name_sibling(self.c.module, k)
+                    })
+                    .and_then(|k| self.modes.get(k));
+                let mut later = BTreeSet::<u64>::new();
+                let mut temporary = BTreeSet::new();
+                // Removing a clone must not extend a loan across a later move.
+                // Shared bindings already have that lifetime. A read through
+                // another shared parameter cannot consume the same owner.
+                if let Some(selected) = positions {
+                    for (i, arg) in vec(*args.clone()).iter().enumerate().rev() {
+                        let place = clone_of(arg).unwrap_or(arg);
+                        if selected.contains(&i) {
+                            if self.c.index.preserve_api && !uses(place).is_disjoint(&later) {
+                                positions = None;
+                                temporary.clear();
+                                break;
                             }
-                            true
-                        });
+                            if uses(place)
+                                .intersection(&later)
+                                .any(|id| !self.shared.contains(id))
+                            {
+                                temporary.insert(i);
+                            }
+                            if local(place).is_some() {
+                                continue;
+                            }
+                        }
+                        later.extend(uses(arg));
+                    }
+                }
                 let mut i = 0;
                 each(args, |arg| {
-                    self.adapt(
-                        arg,
-                        if positions.is_some_and(|p| p.contains(&i)) {
-                            Need::Shared
-                        } else {
-                            Need::Consume
-                        },
-                    );
+                    if temporary.contains(&i) {
+                        // Borrow the original owned expression, e.g. &x.clone().
+                        self.adapt(arg, Need::Consume);
+                        *arg = borrowed(arg.clone());
+                    } else if positions.is_some_and(|p| p.contains(&i)) {
+                        self.adapt(arg, Need::Shared);
+                    } else {
+                        self.adapt(arg, Need::Consume);
+                    }
                     i += 1;
                 });
                 if let Some(p) = positions
-                    .and_then(|_| target.as_ref())
+                    .and(target.as_ref())
                     .and_then(|k| self.names.get(k))
                 {
                     let types = match kind(f) {
@@ -230,6 +255,31 @@ impl Rewrite<'_, '_> {
                 let source = local(x)
                     .or_else(|| clone_of(x).and_then(local))
                     .or(boxed_origin);
+                // An irrefutable tuple may be projected before evaluating the
+                // arm, even if the arm immediately moves the original owner.
+                if matches!(kind(x), EMethod(..)) {
+                    let mut rows = vec(*arms.clone());
+                    if let [Arm::Arm(p @ Pat::PTuple(_), g, y), rest @ ..] = rows.as_mut_slice() {
+                        let mut plain = true;
+                        pat_each(&mut p.clone(), &mut |p| {
+                            plain &= matches!(
+                                p,
+                                Pat::PTuple(..) | Pat::PVar(Mut::Shared, _) | Pat::PWild
+                            )
+                        });
+                        if plain
+                            && matches!(g.as_ref(), Opt::None)
+                            && rest.iter().all(|Arm::Arm(p, _, _)| matches!(p, Pat::PWild))
+                            && source.is_some_and(|id| uses(y).contains(&id))
+                        {
+                            if let Some((pat, init)) = self.copy_projection(p, x) {
+                                *p = pat;
+                                **x = init;
+                                **arms = list(rows);
+                            }
+                        }
+                    }
+                }
                 if self.trial_matches
                     && source.is_some_and(|id| {
                         !self.shared.contains(&id)
@@ -245,10 +295,16 @@ impl Rewrite<'_, '_> {
                     trial.trial_matches = false;
                     trial.safe = true;
                     trial.costly = false;
+                    trial.materialized.clear();
                     trial.shared.insert(id);
                     let mut candidate = tree(EMatch(x.clone(), arms.clone()));
                     trial.adapt(&mut candidate, need);
-                    if trial.safe && (!self.prefer || !trial.costly) {
+                    // Replacing an existing whole-value clone by one owned
+                    // field cannot duplicate the untouched siblings.
+                    let subset = matches!(trial.materialized.as_slice(), [i]
+                        if !trial.facts.captures.contains(i) && vec(*arms.clone()).iter()
+                          .any(|Arm::Arm(p,_,_)| ids(p).contains(i)));
+                    if trial.safe && (!self.prefer || !trial.costly || subset) {
                         if let EMatch(scrut, _) = node(&mut candidate) {
                             **scrut = borrowed(*scrut.clone());
                         }
@@ -396,11 +452,11 @@ impl Rewrite<'_, '_> {
             EUnOp(_, x) | ECast(x, _) => self.adapt(x, Need::Value),
             EField(x, _) | EBorrow(_, x) => self.adapt(x, Need::Inspect),
             EBinOp(Bop::OpEq | Bop::OpNe | Bop::OpLt | Bop::OpLe | Bop::OpGt | Bop::OpGe, a, b) => {
-                self.implicit_borrow(a);
+                self.left_operand(a, b);
                 self.implicit_borrow(b);
             }
             EIndex(a, b) => {
-                self.implicit_borrow(a);
+                self.left_operand(a, b);
                 self.adapt(b, Need::Value);
             }
             EBinOp(_, a, b) => {
@@ -410,13 +466,99 @@ impl Rewrite<'_, '_> {
             ELit(_) | EVar(_) | EPath(..) | EAssocPath(..) | EPanic(_) => (),
         }
     }
+    fn left_operand(&mut self, a: &mut Expr, b: &Expr) {
+        // A temporary on the left may have to survive a move or write on the right.
+        if clone_of(a).and_then(local).is_some_and(|id| {
+            !self.shared.contains(&id)
+                && uses(b).contains(&id)
+                && clone_of(b).and_then(local) != Some(id)
+        }) {
+            self.adapt(a, Need::Value);
+        } else {
+            self.implicit_borrow(a);
+        }
+    }
     fn implicit_borrow(&mut self, e: &mut Expr) {
+        if self.c.index.hol_values {
+            if let Some(x) = clone_of(e).filter(|x| {
+                local(x).is_some_and(|id| {
+                    self.facts
+                        .types
+                        .get(&id)
+                        .is_none_or(|t| self.c.transparent_clone(t, &self.generic_clone))
+                })
+            }) {
+                *e = x.clone();
+            }
+        }
         if local(e).is_some_and(|id| self.shared.contains(&id)) {
             // Preserve the operator's operand type. Rust borrows this place itself.
             *e = tree(Ekind::EUnOp(Uop::OpDeref, Box::new(e.clone())));
         } else {
             self.adapt(e, Need::Value);
         }
+    }
+    /// For one or more Copy fields, put the loan inside the initializer.
+    /// This also permits an immediate reassignment of the original owner.
+    fn copy_projection(&self, p: &Pat, e: &Expr) -> Option<(Pat, Expr)> {
+        if self.c.index.preserve_api
+            || pattern_has_ref(p)
+            || !matches!(p, Pat::PCtor(..) | Pat::PStruct(..) | Pat::PTuple(..))
+        {
+            return None;
+        }
+        let x = clone_of(e)?;
+        let id = local(x)?;
+        let owner = self.facts.types.get(&id)?;
+        if self.shared.contains(&id)
+            || matches!(owner, Ty::TyRef(..))
+            || !self.c.transparent_clone(owner, &self.generic_clone)
+        {
+            return None;
+        }
+        let mut vars = Vec::new();
+        let mut valid = true;
+        pat_each(&mut p.clone(), &mut |pat| {
+            if matches!(pat, Pat::POr(..)) {
+                valid = false;
+            }
+            if let Some((n, id)) = binding(pat) {
+                valid &= self.facts.types.get(&id).is_some_and(|t| {
+                    self.c.is_copy(t, &self.generic_copy) && !matches!(t, Ty::TyRef(..))
+                });
+                vars.push(Ident::Local(n, id));
+            }
+        });
+        if !valid || vars.is_empty() {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut values = Vec::new();
+        for var in vars {
+            out.push(Pat::PVar(Mut::Shared, var.clone()));
+            values.push(tree(Ekind::EUnOp(
+                Uop::OpDeref,
+                Box::new(tree(Ekind::EVar(var))),
+            )));
+        }
+        let (pat, result) = if out.len() == 1 {
+            (out.pop()?, values.pop()?)
+        } else {
+            (
+                Pat::PTuple(Box::new(list(out))),
+                tree(Ekind::ETuple(Box::new(list(values)))),
+            )
+        };
+        let stmt = Stmt::SLet(
+            p.clone(),
+            Opt::None,
+            Box::new(Opt::Some(borrowed(x.clone()))),
+        );
+        let init = tree(Ekind::EBlock(Box::new(Blk::Body(
+            Box::new(list(vec![stmt])),
+            Box::new(Opt::Some(result)),
+        ))));
+        Some((pat, init))
     }
     fn block(&mut self, b: &mut Blk, tail_need: Need) {
         let Blk::Body(ss, tail) = b;
@@ -460,6 +602,13 @@ impl Rewrite<'_, '_> {
                             self.local_closure = true;
                             self.adapt(e, Need::Value);
                             self.local_closure = old;
+                            return;
+                        }
+                    }
+                    if matches!(annotation, Opt::None) {
+                        if let Some((pat, init)) = self.copy_projection(p, e) {
+                            *p = pat;
+                            *e = init;
                             return;
                         }
                     }
@@ -541,8 +690,9 @@ fn transform(
     selected: &BTreeSet<usize>,
     modes: &Modes,
     names: &BTreeMap<String, Vec<u64>>,
-    prefer: bool,
+    policy: (bool, bool),
 ) -> bool {
+    let (prefer, check_parameters) = policy;
     if c.shadowed_type(f) || format_captures(f) {
         return selected.is_empty();
     }
@@ -570,6 +720,7 @@ fn transform(
         prefer,
         safe: true,
         costly: false,
+        materialized: Vec::new(),
     };
     r.block(b, Need::Return);
     let FnSig::FnSig(_, _, args, _, _) = sig;
@@ -580,7 +731,7 @@ fn transform(
         }
         i += 1;
     });
-    r.safe && !(r.costly && r.prefer)
+    r.safe && !(check_parameters && r.costly && prefer)
 }
 pub fn borrow(
     mods: &mut Modules,
@@ -590,11 +741,49 @@ pub fn borrow(
     preserve_api: bool,
 ) -> Result<usize, String> {
     let (modes, functions) = solve(mods, s, index, prefer);
-    rewrite(mods, s, index, modes, functions, preserve_api)
+    rewrite(mods, s, index, modes, functions, preserve_api, prefer)
 }
 
 type Bodies = BTreeMap<String, (String, FnDecl, BorrowBody)>;
 // Try candidates on detached bodies until every call agrees with the chosen modes.
+fn forwards(f: &FnDecl, c: &Context) -> bool {
+    let FnDecl::FnDecl(_, _, FnSig::FnSig(_, _, params, _, _), body) = f;
+    let Blk::Body(ss, tail) = body.as_ref();
+    let Opt::Some(call) = tail.as_ref() else {
+        return false;
+    };
+    let Ekind::ECall(fun, _, args) = kind(call) else {
+        return false;
+    };
+    let Some(target) = c.index.function(c.module, fun, c.symbols) else {
+        return false;
+    };
+    let FnSig::FnSig(_, _, other, _, _) = &c.index.funcs[&target];
+    let actuals = vec(*args.clone());
+    let params = vec(params.clone());
+    let other = vec(other.clone());
+    let mut borrowed = false;
+    if ss.clone().pop().is_some() || params.len() != actuals.len() || params.len() != other.len() {
+        return false;
+    }
+    for (((pat, ty), arg), (_, formal)) in params.iter().zip(&actuals).zip(&other) {
+        let Some((_, id)) = binding(pat) else {
+            return false;
+        };
+        let (value, expected) = match (kind(arg), formal) {
+            (Ekind::EBorrow(Mut::Shared, x), Ty::TyRef(_, Mut::Shared, inner)) => {
+                borrowed = true;
+                (x.as_ref(), inner.as_ref())
+            }
+            _ => (arg, formal),
+        };
+        let text = |t: &Ty| vec(rustlight::printer::type_text(c.symbols.table(), t.clone()));
+        if local(value) != Some(id) || text(ty) != text(expected) {
+            return false;
+        }
+    }
+    borrowed
+}
 fn solve(mods: &mut Modules, s: &Symbols, index: &Index, prefer: bool) -> (Modes, Bodies) {
     let mut modes = Modes::new();
     let mut functions = BTreeMap::new();
@@ -611,10 +800,9 @@ fn solve(mods: &mut Modules, s: &Symbols, index: &Index, prefer: bool) -> (Modes
                 };
                 let FnDecl::FnDecl(_, _, sig, _) = &f;
                 let copy_params = c.parameters(sig, "Copy");
-                let forwarded = index.funcs.contains_key(&format!("{key}_borrowed"));
                 let named = !c.shadowed_type(&f)
+                    && !forwards(&f, &c)
                     && !format_captures(&f)
-                    && !forwarded
                     && vec(args.clone()).iter().all(|(p, _)| binding(p).is_some());
                 let mut inspected = BTreeSet::new();
                 let FnDecl::FnDecl(_, _, _, body) = &f;
@@ -679,7 +867,7 @@ fn solve(mods: &mut Modules, s: &Symbols, index: &Index, prefer: bool) -> (Modes
                     &accepted,
                     &modes,
                     &empty,
-                    prefer,
+                    (prefer, true),
                 ) {
                     accepted.remove(position);
                 }
@@ -694,6 +882,72 @@ fn solve(mods: &mut Modules, s: &Symbols, index: &Index, prefer: bool) -> (Modes
     modes.retain(|_, v| !v.is_empty());
     (modes, functions)
 }
+/// Identify consumers that cannot be retyped by R-Call. Only a direct
+/// callee is exempt. Taking a function value fixes its original signature.
+fn fixed_signatures(mods: &mut Modules, index: &Index, s: &Symbols) -> BTreeSet<String> {
+    struct Scan<'a, 'b> {
+        c: Context<'a>,
+        fixed: &'b mut BTreeSet<String>,
+        frozen: bool,
+    }
+    impl Visit for Scan<'_, '_> {
+        fn function(&mut self, f: &mut FnDecl) {
+            let prior = self.frozen;
+            self.frozen |= self.c.shadowed_type(f) || format_captures(f);
+            let FnDecl::FnDecl(_, _, _, b) = f;
+            self.block(b);
+            self.frozen = prior;
+        }
+        fn expr(&mut self, e: &mut Expr) {
+            if !self.frozen {
+                if let Ekind::ECall(f, _, args) = node(e) {
+                    if self
+                        .c
+                        .index
+                        .function(self.c.module, f, self.c.symbols)
+                        .is_some()
+                    {
+                        each(args, |a| self.expr(a));
+                        return;
+                    }
+                }
+            }
+            if let Some(k) = self.c.index.function(self.c.module, e, self.c.symbols) {
+                self.fixed.insert(k);
+            }
+            expressions(self, e);
+        }
+    }
+    let mut fixed = index.fixed_entries.clone();
+    scopes(mods, s, |m, items| {
+        let mut scan = Scan {
+            c: Context {
+                module: m,
+                index,
+                symbols: s,
+            },
+            fixed: &mut fixed,
+            frozen: false,
+        };
+        for mut item in vec(items.clone()) {
+            scan.frozen = false;
+            while let Item::IAttributed(_, inner) = item {
+                item = *inner;
+                scan.frozen = true;
+            }
+            match &mut item {
+                Item::IFn(f) => scan.function(f),
+                Item::IImpl(_, _, _, _, _, fs) => each(fs, |f| scan.function(f)),
+                Item::IConst(_, _, _, e) => {
+                    scan.frozen = true;
+                    scan.expr(e);
+                }
+                _ => (),
+            }
+        }
+    });
+    fixed
+}
 fn rewrite(
     mods: &mut Modules,
     s: &mut Symbols,
@@ -701,16 +955,18 @@ fn rewrite(
     modes: Modes,
     functions: Bodies,
     preserve_api: bool,
+    prefer: bool,
 ) -> Result<usize, String> {
+    let fixed = fixed_signatures(mods, index, s);
     let mut names = BTreeMap::new();
     for key in modes.keys() {
-        let (module, base) = key.rsplit_once("::").unwrap();
-        let mut name = format!("{base}_borrowed");
-        while s.names.contains(&name) {
-            name.push('_');
+        let FnDecl::FnDecl(_, vis, _, _) = &functions[key].1;
+        if !fixed.contains(key) && !preserve_api && (index.hol_values || !matches!(vis, Vis::Pub)) {
+            continue;
         }
+        let (module, base) = key.rsplit_once("::").unwrap();
         let mut path: Vec<_> = module.split("::").map(|v| s.intern(v)).collect();
-        path.push(s.intern(&name));
+        path.push(index.fresh(s, format!("{base}_borrowed")));
         names.insert(key.clone(), path);
     }
     let none = BTreeSet::new();
@@ -727,7 +983,7 @@ fn rewrite(
                 let FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _) = f;
                 let key = qname(m, s.name(*n));
                 let selected = modes.get(&key).unwrap_or(&none);
-                if !selected.is_empty() {
+                if names.contains_key(&key) {
                     // Preserve public interfaces, function values, and opaque callers.
                     let mut wrapper = f.clone();
                     let FnDecl::FnDecl(_, _, FnSig::FnSig(_, gs, args, _, _), body) = &mut wrapper;
@@ -761,7 +1017,15 @@ fn rewrite(
                     );
                     output.push(Item::IFn(wrapper));
                 }
-                if !transform(f, &c, &functions[&key].2, selected, &modes, &names, false) {
+                if !transform(
+                    f,
+                    &c,
+                    &functions[&key].2,
+                    selected,
+                    &modes,
+                    &names,
+                    (prefer, false),
+                ) {
                     invalid = Some(format!("inconsistent borrow decision for {key}"));
                 }
                 if let Some(p) = names.get(&key) {
@@ -772,6 +1036,32 @@ fn rewrite(
                         *vis = Vis::PubCrate;
                     }
                 }
+            }
+            if preserve_api {
+                output.push(item);
+                continue;
+            }
+            // Methods and nested functions retain their own signatures.
+            // Their direct calls to free functions still participate in R-Call.
+            let mut adapt = |f: &mut FnDecl| {
+                let body = BorrowBody::new(f, &c);
+                if !transform(f, &c, &body, &none, &modes, &names, (prefer, false)) {
+                    invalid = Some(format!("cannot adapt body in {m}"));
+                }
+            };
+            struct Nested<F>(F);
+            impl<F: FnMut(&mut FnDecl)> Visit for Nested<F> {
+                fn function(&mut self, f: &mut FnDecl) {
+                    (self.0)(f);
+                    let FnDecl::FnDecl(_, _, _, b) = f;
+                    self.block(b);
+                }
+            }
+            let mut nested = Nested(&mut adapt);
+            match &mut item {
+                Item::IFn(FnDecl::FnDecl(_, _, _, b)) => nested.block(b),
+                Item::IImpl(_, _, _, _, _, methods) => each(methods, |f| nested.function(f)),
+                _ => (),
             }
             output.push(item);
         }

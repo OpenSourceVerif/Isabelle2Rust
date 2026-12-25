@@ -3,6 +3,8 @@ mod package;
 mod parse;
 mod print;
 mod raw_copy;
+mod remap;
+pub(crate) use remap::parse_fragment;
 mod symbols;
 pub(crate) use package::*;
 pub(crate) use parse::parse;

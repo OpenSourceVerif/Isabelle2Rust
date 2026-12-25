@@ -1,5 +1,18 @@
 use super::types::*;
 use crate::transform::*;
+fn immediate_rc(f: &Expr, c: &Context) -> bool {
+    let Ekind::EUnOp(Uop::OpDeref, x) = kind(f) else {
+        return false;
+    };
+    let Ekind::EBlock(b) = kind(x) else {
+        return false;
+    };
+    let Blk::Body(_, tail) = b.as_ref();
+    let Opt::Some(e) = tail.as_ref() else {
+        return false;
+    };
+    matches!(kind(e), Ekind::ERcNew(p,cl) if allocation_is_builtin(p,c) && matches!(kind(cl),Ekind::EClosure(true,..)))
+}
 #[derive(Clone)]
 pub struct BodyFacts {
     pub types: Types,
@@ -110,7 +123,12 @@ impl BodyFacts {
                 match kind(e) {
                     Ekind::EBorrow(_, x) => self.facts.protected.extend(uses(x)),
                     Ekind::ECall(f, _, _) if path(f).is_none() => {
-                        self.facts.protected.extend(uses(f))
+                        // A fresh Rc closure is borrowed only for this call.
+                        // Its free variables are tracked by EClosure below,
+                        // and LastUse keeps the callee live across arguments.
+                        if self.c.index.preserve_api || !immediate_rc(f, self.c) {
+                            self.facts.protected.extend(uses(f))
+                        }
                     }
                     Ekind::EMethod(x, n, _, _, _) if *n != 0 => {
                         self.facts.protected.extend(uses(x))
@@ -138,6 +156,20 @@ impl BodyFacts {
                     }
                     Ekind::EClosure(_, ps, _, x) => {
                         let mut captured = uses(x);
+                        // A let or arm binder allocated afresh on each invocation
+                        // is not a free variable of the closure.
+                        struct Binders<'a>(&'a mut BTreeSet<u64>);
+                        impl Visit for Binders<'_> {
+                            fn pattern(&mut self, p: &mut Pat) {
+                                for id in ids(p) {
+                                    self.0.remove(&id);
+                                }
+                            }
+                            fn function(&mut self, _: &mut FnDecl) {}
+                        }
+                        if !self.c.index.preserve_api {
+                            Binders(&mut captured).expr(&mut x.clone());
+                        }
                         for (p, t) in vec(ps.clone()) {
                             for id in ids(&p) {
                                 captured.remove(&id);

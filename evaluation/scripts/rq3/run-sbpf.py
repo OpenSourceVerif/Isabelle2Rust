@@ -65,11 +65,11 @@ STAGES = {
     "Stage-1": ("stage1", [], False),
     "Stage-2 minus Last-Use": (
         "stage2-no-last-use",
-        ["--disable-last-use"],
+        ["--hol-values", "--disable-last-use"],
         True,
     ),
-    "Stage-2 minus Borrow": ("stage2-no-borrow", ["--disable-borrow"], False),
-    "Stage-2 Full": ("stage2-full", [], True),
+    "Stage-2 minus Borrow": ("stage2-no-borrow", ["--hol-values", "--disable-borrow"], False),
+    "Stage-2 Full": ("stage2-full", ["--hol-values"], True),
 }
 
 STAGE2_IMPLEMENTATIONS = [
@@ -199,7 +199,7 @@ def add_benchmark_dependencies(manifest: Path) -> None:
     if "unexpected_cfgs" not in text:
         text = text.rstrip() + (
             "\nunexpected_cfgs = { level = \"allow\", "
-            "check-cfg = ['cfg(sbpf_borrowed)', 'cfg(allocation_metrics)'] }\n"
+            "check-cfg = ['cfg(sbpf_borrowed)', 'cfg(sbpf_borrow_all_lists)', 'cfg(allocation_metrics)'] }\n"
         )
     manifest.write_text(text, encoding="utf-8")
 
@@ -384,6 +384,8 @@ def build_generated(
                 flags = []
                 if borrowed:
                     flags.append("--cfg sbpf_borrowed")
+                    if "--disable-last-use" in STAGES[implementation][1]:
+                        flags.append("--cfg sbpf_borrow_all_lists")
                 if allocation:
                     flags.append("--cfg allocation_metrics")
                 target = package_dir / "target" / metric

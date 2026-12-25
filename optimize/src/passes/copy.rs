@@ -10,37 +10,6 @@ fn generic_set(t: &Ty, params: &BTreeSet<u64>) -> BTreeSet<u64> {
     });
     found
 }
-fn type_args(
-    sig: &FnSig,
-    f: &Expr,
-    ts: &List<Ty>,
-    args: &List<Expr>,
-    facts: &BodyFacts,
-    c: &Context,
-) -> BTreeMap<u64, Ty> {
-    let FnSig::FnSig(_, gs, ps, _, _) = sig;
-    let generics: Vec<_> = vec(gs.clone())
-        .into_iter()
-        .filter_map(|g| match g {
-            Gparam::GPType(n, _) => Some(n),
-            _ => None,
-        })
-        .collect();
-    let set = generics.iter().copied().collect();
-    let mut sub = BTreeMap::new();
-    for ((_, p), a) in vec(ps.clone()).iter().zip(vec(args.clone())) {
-        if let Some(t) = infer(&a, &facts.types, c) {
-            unify(p, &t, &set, &mut sub);
-        }
-    }
-    let explicit = match kind(f) {
-        Ekind::EPath(_, tys) if tys.clone().pop().is_some() => tys,
-        _ => ts,
-    };
-    sub.extend(generics.into_iter().zip(vec(explicit.clone())));
-    sub
-}
-
 pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &mut Index, keep: bool) {
     derive_copy(mods, s, index);
     let req = infer_requirements(mods, s, index);
@@ -58,27 +27,20 @@ fn derive_copy(mods: &mut Modules, s: &Symbols, index: &mut Index) {
                 editable.insert(qname(m, s.name(*n)));
             }
             if let Item::IImpl(_, _, Opt::Some(tr), ty, _, _) = item {
-                let Some(n) = vec(tr).last().copied() else {
-                    continue;
-                };
+                let path = vec(tr);
                 let c = Context {
                     module: m,
                     symbols: s,
                     index,
                 };
                 if let Some(t) = c.ty_name(&ty) {
-                    match s.name(n) {
-                        "Drop" => {
-                            blocked.insert(t);
+                    if index.standard_trait(m, &path, s, "Drop") {
+                        blocked.insert(t);
+                    } else if index.standard_trait(m, &path, s, "Copy") {
+                        blocked.insert(t.clone());
+                        if index.data[&t].params.is_empty() {
+                            explicit.insert(t);
                         }
-                        "Copy" => {
-                            // A manual impl for one instantiation does not apply to every T.
-                            blocked.insert(t.clone());
-                            if index.data[&t].params.is_empty() {
-                                explicit.insert(t);
-                            }
-                        }
-                        _ => (),
                     }
                 }
             }
@@ -193,7 +155,12 @@ fn infer_requirements(mods: &mut Modules, s: &Symbols, index: &Index) -> Require
             inspect(&tree(Ekind::EBlock(b.clone())), |e| {
                 if let Ekind::ECall(target, ts, args) = kind(e) {
                     if let Some(callee) = index.function(m, target, s) {
-                        let sub = type_args(&index.funcs[&callee], target, ts, args, facts, &c);
+                        if req.get(&callee).is_none_or(BTreeSet::is_empty) {
+                            return;
+                        }
+                        let sub = c
+                            .infer_arguments(target, ts, args, &facts.types)
+                            .unwrap_or_default();
                         for p in req.get(&callee).into_iter().flatten() {
                             if let Some(t) = sub.get(p) {
                                 if c.is_copy(t, &available) {
@@ -212,12 +179,7 @@ fn infer_requirements(mods: &mut Modules, s: &Symbols, index: &Index) -> Require
         }
         req = next;
     }
-    req.retain(|k, v| {
-        !v.is_empty()
-            && !s
-                .names
-                .contains(&format!("{}_copy", k.rsplit("::").next().unwrap()))
-    });
+    req.retain(|_, v| !v.is_empty());
     req
 }
 fn specialize(
@@ -227,34 +189,63 @@ fn specialize(
     keep: bool,
     req: Requirements,
 ) {
-    let copy = s.intern("Copy");
-    for (name, params) in &req {
+    let short = s.intern("Copy");
+    let qualified = list(vec![
+        s.intern(""),
+        s.intern("std"),
+        s.intern("marker"),
+        short,
+    ]);
+    let mut names = BTreeMap::new();
+    // Different modules can use the same newly reserved spelling. Existing
+    // spellings (including external tokens) stay blocked across the package.
+    let mut reserved = BTreeMap::new();
+    for (key, params) in &req {
+        let (module, base) = key.rsplit_once("::").unwrap();
+        let id = *reserved
+            .entry(base)
+            .or_insert_with(|| index.fresh(s, format!("{base}_copy")));
+        let mut p: Vec<_> = module.split("::").map(|n| s.intern(n)).collect();
+        p.push(id);
         index
             .specialized
-            .insert(format!("{name}_copy"), params.clone());
-    }
-    let mut names = BTreeMap::new();
-    for k in req.keys() {
-        let mut p: Vec<_> = k.split("::").map(|n| s.intern(n)).collect();
-        *p.last_mut().unwrap() = s.intern(&format!("{}_copy", k.rsplit("::").next().unwrap()));
-        names.insert(k.clone(), p);
+            .insert(qname(module, s.name(id)), params.clone());
+        names.insert(key.clone(), p);
     }
     scopes(mods, s, |m, items| {
         let mut result = Vec::new();
         for it in take(items) {
             if let Item::IFn(mut f) = it.clone() {
-                let FnDecl::FnDecl(_, vis, FnSig::FnSig(n, gs, ..), _) = &mut f;
+                let FnDecl::FnDecl(_, vis, FnSig::FnSig(n, gs, _, _, ws), _) = &mut f;
                 let key = qname(m, s.name(*n));
                 if let Some(needs) = req.get(&key) {
                     if matches!(vis, Vis::Pub) {
                         *vis = Vis::PubCrate;
                     }
                     *n = *names[&key].last().unwrap();
+                    let copy = if index.standard_trait(m, &[short], s, "Copy") {
+                        List::cons(short, List::nil())
+                    } else {
+                        qualified.clone()
+                    };
+                    let mut placed = BTreeSet::new();
+                    each(ws, |w| {
+                        if let Wpred::WType(t, bs) = w {
+                            if let Some(id) = generic_id(t).filter(|id| needs.contains(id)) {
+                                if placed.insert(id) {
+                                    *bs = List::cons(
+                                        Bound::BTrait(copy.clone(), List::nil()),
+                                        bs.clone(),
+                                    );
+                                }
+                            }
+                        }
+                    });
                     each(gs, |g| {
                         if let Gparam::GPType(n, bs) = g {
-                            if needs.contains(n) {
+                            if needs.contains(n) && !placed.contains(n) {
                                 *bs = List::cons(
-                                    Bound::BTrait(List::cons(copy, List::nil()), List::nil()),
+                                    Bound::BTrait(copy.clone(), List::nil()),
                                     bs.clone(),
                                 );
                             }
@@ -282,9 +273,15 @@ fn specialize(
         fn expr(&mut self, e: &mut Expr) {
             if let Ekind::ECall(f, ts, args) = node(e) {
                 if let Some(k) = self.c.index.function(self.c.module, f, self.c.symbols) {
-                    if let Some(required) = self.req.get(&k) {
-                        let sub =
-                            type_args(&self.c.index.funcs[&k], f, ts, args, &self.facts, &self.c);
+                    if let Some(required) = self
+                        .req
+                        .get(&k)
+                        .filter(|_| self.c.index.can_name_sibling(self.c.module, &k))
+                    {
+                        let sub = self
+                            .c
+                            .infer_arguments(f, ts, args, &self.facts.types)
+                            .unwrap_or_default();
                         if required.iter().all(|p| {
                             sub.get(p).is_some_and(|t| {
                                 self.c.is_copy(t, &self.params)
@@ -296,7 +293,13 @@ fn specialize(
                                 _ => List::nil(),
                             };
                             *node(f) = Ekind::EPath(ast_path(self.names[&k].clone()), explicit);
-                            self.called.insert(format!("{k}_copy"));
+                            self.called.insert(
+                                self.names[&k]
+                                    .iter()
+                                    .map(|&n| self.c.symbols.name(n))
+                                    .collect::<Vec<_>>()
+                                    .join("::"),
+                            );
                         }
                     }
                 }
@@ -317,8 +320,12 @@ fn specialize(
             }
             let facts = BodyFacts::new(f, &c);
             let FnDecl::FnDecl(_, _, sig, b) = f;
-            let params = c.transparent_params(sig);
             let FnSig::FnSig(n, ..) = sig;
+            let params = index
+                .specialized
+                .get(&qname(m, s.name(*n)))
+                .cloned()
+                .unwrap_or_default();
             let mut calls = Calls {
                 c,
                 facts,
@@ -335,7 +342,7 @@ fn specialize(
         })
     });
     if !keep {
-        let variants: BTreeSet<_> = req.keys().map(|k| format!("{k}_copy")).collect();
+        let variants: BTreeSet<_> = index.specialized.keys().cloned().collect();
         let mut reached: BTreeSet<_> = edges
             .keys()
             .filter(|f| !variants.contains(*f))

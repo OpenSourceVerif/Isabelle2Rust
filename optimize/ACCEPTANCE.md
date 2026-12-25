@@ -4,6 +4,31 @@
 
 正式构建使用 O1，即维护中的优化器源码与 RustLightAST 根包 R1。独立的 stage1/ 包保留 O0 构建入口。O2 用来验证优化器可以处理自身源码并重新构建。验收关注前端能否重建、接口能否保留、样例输出是否一致。性能记录单独评估。
 
+## 两种调用契约的回归检查
+
+普通 CLI 检查公开按值入口、自定义 Clone、可观察的引用计数和原文边界。项目生成与论文实验以 `--hol-values` 检查自由函数原名改签名、泛型递归重借用和真实调用者。两种契约见 [README](README.md#选择调用契约)。自举使用独立的 `--preserve-api`。
+
+在 optimize 目录运行 `cargo test --locked`，再用 release 版 `cargo-opt` 执行 `python3 tests/recursive_cost.py <binary> <新目录>`。前者覆盖类型别名、跨模块可见性、同名遮蔽和调用适配，后者检查直接递归及局部绑定版本在多种深度上的分配。复查生成质量时应保存逐包 Stage 1 哈希，以同一输入测量编译、诊断、clone、规范化行数和分配。下方历史记录使用旧的入口策略，不能直接视为当前版本的验收结果。
+
+## 论文反例与分配检查
+
+在优化器目录运行以下命令。WORK 指向 runs 下的独立新目录。常规测试使用 tests/gaps 内原始 Stage 1 文件。提供 `--isabelle` 时在独立目录创建会话、重导出并逐字节核对三个理论，再用新导出测试。未提供该选项时脚本明确标记跳过导出。
+
+```sh
+cargo fmt --check
+cargo test --release --locked --offline --all-targets
+cargo clippy --release --locked --offline --all-targets -- -D warnings
+cargo build --release --locked --offline
+BIN="${CARGO_TARGET_DIR:-target}/release/cargo-opt"
+python3 tests/paper_acceptance.py "$BIN" "$WORK/paper" --isabelle
+python3 tests/acceptance.py --binary "$BIN" --work "$WORK/differential" --seed 7649 --cases 120
+python3 tests/recursive_cost.py "$BIN" "$WORK/recursive"
+```
+
+[外部调用者测试](tests/paper_regressions.rs)独立编译库和调用者，覆盖同名 trait、容器副作用、比较、类型证据、辅助函数冲突、泛型传播及闭包寿命。[独立实验](tests/paper_acceptance.py)编译 17 种配置。用计数分配器在输入构造完成后计数，每组重复三次并检查数据结构内容。在完整模式下 one、two 和 twop 应为零次，twice 与 twice2 应各有一个 Rc 分配。逃逸闭包在释放原树后仍能调用。pick 只需复制一个 String。关闭 PreferOwned 时调用者按借用签名适配。
+
+完整论文验收另需指定固定语料和数据集。行数按同一份 91 包输入、统一 rustfmt 与 cloc 统计。静态质量排除二进制自然数 HCT，加入三个 Checked128 应用。强制检查不可达模式时另列 94 包的诊断数。记录各组哈希、编译状态和原始运行样本，分别统计历史导出和现有导出。自举步骤见 [README](README.md#自举)。
+
 ## 2026-12-17 分支迁移与自举（历史基线）
 
 在 ZJULab 的 runs/stage2-migrate.ZOtjbbao 复核，使用 Rust 1.94.0 和 Isabelle2025。前端为 RustLightAST/rustlight-theories 07144ef，样例为 RustLightOA cfe14e4。优化器源码见 b718a8a。[自举脚本](../scripts/bootstrap-stage2.py) 使用独立目标目录。

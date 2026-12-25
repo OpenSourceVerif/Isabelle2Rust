@@ -218,7 +218,7 @@ opt: $(OA_MANIFEST)
 	    local s2="$$s2_root/$$export_name"; \
 	    echo ">>> [opt] optimizing Rust export: $$export_name"; \
 	    $(RUN_WITH_STACK) env -u RUSTC_BOOTSTRAP $(CARGO) run -q --manifest-path "$(OPTIMIZE_DIR)/Cargo.toml" --bin cargo-opt -- \
-	        "$$s1" --out-dir "$$s2" || return 1; \
+	        "$$s1" --hol-values --out-dir "$$s2" || return 1; \
 	    CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$s2/Cargo.toml" \
 	      "$(ISABELLE_EXPORTED_LOCK)" || return 1; \
 	    echo ">>> [opt] cargo build stage2: $$name/$$export_name"; \
@@ -299,7 +299,7 @@ test: $(OA_MANIFEST)
 	      --manifest-path "$$manifest" || return 1; \
 	    echo ">>> [test] optimizing Rust export: $$export_name"; \
 	    $(RUN_WITH_STACK) env -u RUSTC_BOOTSTRAP $(CARGO) run -q --manifest-path "$(OPTIMIZE_DIR)/Cargo.toml" --bin cargo-opt -- \
-	        "$$s1" --out-dir "$$s2" || return 1; \
+	        "$$s1" --hol-values --out-dir "$$s2" || return 1; \
 	    CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$s2/Cargo.toml" \
 	      "$(ISABELLE_EXPORTED_LOCK)" || return 1; \
 	    env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked \

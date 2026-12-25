@@ -6,7 +6,7 @@
 
 以下图谱和示例保留重构前的讨论。当前阶段顺序、报告字段和构建方法见 [README](README.md)。绑定决策见 [ownership.rs](src/analysis/ownership.rs)，按绑定身份改名见 [rename.rs](src/transform/rename.rs)，分阶段复制统计见 [report.rs](src/pipeline/report.rs)。
 
-本文对应 `refactor/stage2`的默认 `cargo-opt`。现有 OA 在包内跨函数求解了 Copy 和 Borrow。它们分别决定“何时允许隐式复制”和“哪些参数可以借用”。当前缺少的是在这两项优化都生效后，从实际调用者和对外接口出发决定每个函数需要几个入口。
+正常导出依次执行 Copy、Mut、LastUse、Borrow 和清理。Borrow 在求解参数位置后检查旧签名使用者。公开 Rust 接口默认受保护，闭合 HOL 导出通过 `--hol-values` 允许原名改签名。[调用契约与例外](README.md#选择调用契约)
 
 ## 1. 谁调用谁
 
@@ -22,8 +22,7 @@ main → run                                            {bin/cargo-opt.rs}
 │     ├─ Index::new                                   {analysis/index.rs}
 │     ├─ pipeline                                     {pipeline/mod.rs}
 │     │  ├─ Resolver::function                        {analysis/resolve.rs}  给局部绑定编号
-│     │  ├─ analysis                                  {pipeline/report.rs} 生成输入快照
-│     │  ├─ cleanup::matches                          {passes/cleanup/mod.rs}  匹配预清理
+│     │  ├─ analysis                                  {pipeline/report.rs} 按需生成输入快照
 │     │  ├─ copy::apply                               {passes/copy.rs}
 │     │  ├─ 对每个函数
 │     │  │  ├─ mutation::mutation                     {passes/mutation.rs}
@@ -31,7 +30,8 @@ main → run                                            {bin/cargo-opt.rs}
 │     │  ├─ borrow::borrow → solve → rewrite        {passes/borrow.rs}
 │     │  └─ cleanup::finish                           {passes/cleanup/mod.rs}
 │     │     ├─ matches、局部清理、bounds
-│     │     └─ aliases::apply                         {passes/aliases.rs}
+│     │     ├─ aliases::apply                         {passes/aliases.rs}
+│     │     └─ literals::apply（仅闭合 HOL）          {passes/cleanup/literals.rs}
 │     └─ 按 layout 拼回原文和 Printer::print_module 的结果
 │  写出各 src 文件；按选项写分析报告
 └─ write_opt_manifest                                 {bin/cargo-opt.rs}
@@ -45,7 +45,7 @@ main → run                                            {bin/cargo-opt.rs}
 
 ![共享索引的三个消费者、AST 的改写顺序和两处跨函数反馈](oa-flow.svg)
 
-中间这一行由左向右读：**Copy 改过的函数体进入 Mut 和 LastUse，LastUse 改过的函数体进入 Borrow**。上面的索引被三个阶段共同查询，Copy 还会补入确认的类型事实和保留的特化签名。下面的回边分别表示泛型约束传播和借用模式试算，都是求解算法的迭代；每个函数的 LastUse 在正常改写路径上只执行一次。图中省略了匹配预清理和最终打印，其调用位置见上方调用树。
+中间这一行由左向右读：**Copy 改过的函数体进入 Mut 和 LastUse，LastUse 改过的函数体进入 Borrow**。上面的索引被三个阶段共同查询，Copy 还会补入确认的类型事实和保留的特化签名。下面的回边分别表示泛型约束传播和借用模式试算，都是求解算法的迭代；每个函数的 LastUse 在正常改写路径上只执行一次。只有自举兼容模式保留匹配预清理。
 
 **源码入口有两条数据流。** 普通可解析项进入 `mods`，运行优化后再打印。带原文标记的模块或未解析项留在 `layout`，输出时按原位置拼回。能识别的声明仍进入索引。对带标记的模块还调用 `raw_copy::collect`，从原文取得无条件、透明复制的证据。知道某个原文函数的签名，并不意味着已经掌握它内部的调用或能改写它。[CLI](src/bin/cargo-opt.rs) · [包处理与调度](src/pipeline/mod.rs) · [原文证据](src/frontend/raw_copy.rs)
 
@@ -85,7 +85,7 @@ flowchart TD
 
 这里有三个不同的决定。能为类型推导 `Copy`，可以直接改类型声明。某个泛型调用满足 `Copy`，可以采用不同实现。是否还需要原泛型函数，要看其余使用者及对外承诺。当前裁剪以**所有非特化函数**为起点，仅针对新生成的 `_copy`；它没有从选定的导出入口反推原函数能否删除。`--keep-unused-copy` 会跳过这次裁剪。[Copy 推导、调用改写与裁剪](src/passes/copy.rs)
 
-## 3. Borrow 怎样产生两个入口
+## 3. Borrow 怎样决定是否兼容旧签名
 
 ```mermaid
 flowchart TD
@@ -94,16 +94,25 @@ flowchart TD
   C --> D{"本轮可接受的位置集合有变化？"}
   D -->|有| C
   D -->|稳定| E{"该函数有选中的借用参数？"}
-  E -->|有| F["克隆声明并构造原名转发入口<br/>原来的 f 以旧签名调用 f_borrowed"]
+  E -->|有| J{"需要保留旧签名？"}
+  J -->|是| F["保留原名转发入口，另命名借用实现"]
+  J -->|否| H
   E -->|无| G["保留原名和签名"]
-  F --> H["对真实函数执行 transform<br/>改写函数体和调用，选中者改名为 f_borrowed"]
+  F --> H["对真实函数执行 transform<br/>按入口计划改写函数体和调用"]
   G --> H
   H --> I["cleanup::finish → aliases::apply → 打印"]
 ```
 
-`transform` 同时追踪读取、返回、消费和共享需求。调用点若会在同一次调用中先借用某值、后移动它，当前实现会保留按值调用。**原名转发入口的生成条件只有“该函数选中了至少一个借用参数”**。这一分支没有检查旧入口是否有调用者，也没有检查该函数是否为私有。收尾阶段做结构清理，没有跨 Copy 和 Borrow 的入口裁剪。Borrow 的候选签名扫描位于模块项 `Item::IFn`；Mut 和 LastUse 的遍历范围还包括 impl 方法和嵌套函数。[Borrow 求解与转发入口](src/passes/borrow.rs) · [函数遍历](src/transform/mod.rs) · [收尾](src/passes/cleanup/mod.rs)
+先用 `fixed_signatures` 和原文索引收集不能适配的调用、函数值及常量引用。普通模式还保护公开签名，自举模式保护所有旧签名。其余函数在原名改写。参数之间出现借用与移动重叠时需保留临时值。只有模块级自由函数参与参数模式求解，方法与嵌套函数保留签名并适配其内部直接调用。Copy 的专门化裁剪与 Borrow 的签名选择仍分开执行。[Borrow 求解与入口](src/passes/borrow.rs) · [原文索引](src/analysis/index.rs)
 
-### 两步叠加在真实输出里留下了什么
+### 决策依据和局部清理
+
+1. `Index::standard_trait` 区分短名、限定路径和导入。正面证据只授予能确认的标准 trait。`Index::fresh` 统一避让符号表及原文中的名字。Copy 将真实路径写入特化表与可达边，Borrow 同时更新发射和递归调用。`forwards` 检查实参顺序、借用和目标形参，避免重复包装。已有同名无关函数不会阻断求解。
+2. LastUse 逆向穿过比较或索引右侧时恢复左侧借用集合。Borrow 在最终实参模式下复核重叠。局部试算与最终改写共用成本条件，只有候选形参试算会因全局成本放弃形参。`copy_projection` 将字段读取限制在初始化块。
+3. `Match::retain_type` 独立检查类型证据，生成的直接 panic 不提供结果类型。`scoped_calls` 检查共享捕获及调用前缀，生成新绑定后重新解析局部身份。闭包值被保存或返回时保留拥有型数据。
+4. `clone_requirements` 在改写后的简单签名和调用上迭代。无法证明安全的目标淘汰依赖它的候选，已知目标的需求按实际类型实参向调用者传播至稳定。再删除无需求的标准约束、内联简单 where 和引入复杂类型别名。
+
+### 历史对照（affe3b61 及之前的双入口设计）
 
 下表统计上一轮三个 checked128 主模块。先排除各自 Stage 1 已有的函数名，再按互斥后缀计数。它衡量生成的源码接口规模，不能用来推断运行时开销或可以删除的总数。
 
@@ -119,7 +128,7 @@ flowchart TD
 
 扫描该输出包全部 Rust 源文件，`mapa_copy` 这个标识符只出现在其定义处。Copy 阶段判定应当保留的调用，在 Borrow 阶段已经改指 `mapa_copy_borrowed`。在只承诺 Stage 1 原有公开接口、且此前生成的辅助名不构成兼容约定的前提下，这个中间入口可以省掉。原有的 `pub fn mapa` 是否能收紧为只接受 Copy，则是另一项接口决定。[上一轮测量与输入版本](../../output/oa-precision-20261204/README.md)
 
-## 4. 建议的调用流程：先决定每个函数需要哪些签名，再输出
+## 4. 历史建议与后续工作
 
 ```mermaid
 flowchart TD
@@ -143,7 +152,7 @@ flowchart TD
 | Copy 与仅 Clone 的实例共存，但通用体已能高效服务两者 | 保留一个 `f<T: Clone>`。仅仅发现 Copy 调用点，无须产生新名字。 |
 | 两类实例都必须支持，Copy 证据又能避免热路径的整链复制 | 保留通用接口和有实际收益的特化实现。逐项检查特化实现是否还需要自己的按值转发入口。 |
 
-**最小可行改动**是在 Borrow 后、打印前增加最终入口检查。从外部承诺和原文边界出发追踪真实调用、函数值和递归引用。优先消掉没有使用者的新转发入口。对于闭合且可改签名的函数，将唯一需要的实现改回原名，并同步改写调用、导入和重导出。函数值、原文或包外用途无法证明可改时，保留其约定。随后再把 Copy 和 Borrow 的候选求解前移到同一份计划，避免先生成后删除。单纯把两个 pass 调换顺序无法补齐这些证据。
+**原提案**是在 Borrow 后、打印前增加最终入口检查。当前实现将签名检查放在 Borrow 求解后、生成入口前。以下联合决策仍是后续设想。从外部承诺和原文边界出发追踪真实调用、函数值和递归引用。优先消掉没有使用者的新转发入口。对于闭合且可改签名的函数，将唯一需要的实现改回原名，并同步改写调用、导入和重导出。函数值、原文或包外用途无法证明可改时，保留其约定。随后再把 Copy 和 Borrow 的候选求解前移到同一份计划，避免先生成后删除。单纯把两个 pass 调换顺序无法补齐这些证据。
 
 **验收应同时看源码与运行时。** 报告为每个保留的第二入口列出实际使用位置或对外约定，区分转发入口和第二个函数体。校验闭合调用、公开泛型、函数指针、原文调用以及递归组。复跑上一轮语义差分、三个解释器套件与分配基准，防止入口减少后重新出现深拷贝。
 

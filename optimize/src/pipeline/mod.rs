@@ -15,7 +15,11 @@ pub fn roundtrip(sources: Vec<Source>) -> Result<ResultPackage, String> {
 pub fn emit(sources: Vec<Source>, options: Option<Options>) -> Result<ResultPackage, String> {
     run(sources, options, true)
 }
-fn run(sources: Vec<Source>, options: Option<Options>, format: bool) -> Result<ResultPackage, String> {
+fn run(
+    sources: Vec<Source>,
+    options: Option<Options>,
+    format: bool,
+) -> Result<ResultPackage, String> {
     std::thread::Builder::new()
         .name("rustlight-stage2".into())
         .stack_size(256 * 1024 * 1024)
@@ -43,9 +47,19 @@ fn optimize_package(
             serde_json::json!({"mode":"roundtrip"}),
             true,
             format,
+            false,
         );
     };
     let mut index = build_index(&mut mods, &s, raw);
+    // A body preserved as source can take function values or call through
+    // imports. It cannot participate in R-Call.
+    for (module, parts) in &layout {
+        for part in parts {
+            if let Part::Original(text) = part {
+                index.protect_original(module, text, &s);
+            }
+        }
+    }
     let mut report = pipeline(&mut mods, &mut s, &mut index, options)?;
     if options.analysis_only {
         report["files"]=layout.iter().map(|(name,parts)|{
@@ -57,7 +71,7 @@ fn optimize_package(
             report,
         });
     }
-    render(layout, mods, s, report, false, format)
+    render(layout, mods, s, report, false, format, options.preserve_api)
 }
 fn pipeline(
     mods: &mut Modules,
@@ -65,6 +79,11 @@ fn pipeline(
     index: &mut Index,
     options: Options,
 ) -> Result<serde_json::Value, String> {
+    if options.hol_values && options.preserve_api {
+        return Err("closed HOL exports cannot preserve an open Rust API".into());
+    }
+    index.hol_values = options.hol_values;
+    index.preserve_api = options.preserve_api;
     scopes(mods, s, |m, items| {
         top_functions(items, |f| Resolver::new(m, s, index).function(f))
     });
@@ -76,7 +95,7 @@ fn pipeline(
             functions(items, |f| {
                 let c = Context {
                     module: m,
-                    index: index,
+                    index,
                     symbols: s,
                 };
                 let (_, reads) = last_use::last_use(
@@ -93,10 +112,13 @@ fn pipeline(
         return Ok(serde_json::json!({"functions":analysis,"last_use":records}));
     }
     let mut audit = report::Audit::new(mods, s, diagnose);
-    if !options.disable_match_cleanup {
+
+    // The published RustLightAST bootstrap fixes the earlier match order
+    // and printed layout. Normal exports retain matches through Borrow.
+    if options.preserve_api && !options.disable_match_cleanup {
         cleanup::matches(mods, s, index);
+        audit.record("match", mods, s);
     }
-    audit.record("match", mods, s);
     if !options.disable_copy && !options.preserve_api {
         copy::apply(mods, s, index, options.keep_unused_copy);
     }
@@ -119,7 +141,7 @@ fn pipeline(
         let c = Context {
             module: m,
             symbols: s,
-            index: index,
+            index,
         };
         functions(items, |f| {
             let (removed, reads) = last_use::last_use(

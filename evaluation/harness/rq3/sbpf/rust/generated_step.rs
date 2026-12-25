@@ -129,7 +129,7 @@ fn run(case: &BenchCase) -> bool {
     )
 }
 
-#[cfg(all(sbpf_borrowed, not(sbpf_no_prefer_owned)))]
+#[cfg(all(sbpf_borrowed, not(sbpf_borrow_all_lists)))]
 fn run(case: &BenchCase) -> bool {
     step_test(
         &case.lp,
@@ -144,7 +144,7 @@ fn run(case: &BenchCase) -> bool {
     )
 }
 
-#[cfg(sbpf_no_prefer_owned)]
+#[cfg(sbpf_borrow_all_lists)]
 fn run(case: &BenchCase) -> bool {
     step_test(
         &case.lp,

@@ -128,6 +128,8 @@ fn parse_args() -> Result<Config, String> {
             ));
         } else if arg == "--keep-unused-copy" {
             keep_unused_copy = true;
+        } else if arg == "--hol-values" {
+            pipeline.hol_values = true;
         } else if arg == "--preserve-api" {
             pipeline.preserve_api = true;
         } else if arg == "--disable-copy" {
@@ -149,18 +151,25 @@ fn parse_args() -> Result<Config, String> {
             pipeline.disable_closure = true;
         } else if arg == "--disable-match-cleanup" {
             pipeline.disable_match_cleanup = true;
+        } else if arg == "--disable-literal-packing" {
+            pipeline.disable_literal_packing = true;
         } else if arg == "-h" || arg == "--help" {
             return Err(help_text());
         } else if target.is_none() {
             target = Some(PathBuf::from(arg));
         } else {
             return Err(format!(
-                "unexpected argument {}; use: cargo opt [package-path] [--out-dir path] [--keep-unused-copy] [--disable-copy] [--disable-borrow] [--disable-prefer-owned] [--disable-mut] [--disable-last-use] [--disable-closure] [diagnostic options]",
+                "unexpected argument {}; use: cargo opt [package-path] [--out-dir path] [--hol-values | --preserve-api] [--keep-unused-copy] [--disable-copy] [--disable-borrow] [--disable-prefer-owned] [--disable-mut] [--disable-last-use] [--disable-closure] [diagnostic options]",
                 PathBuf::from(arg).display()
             ));
         }
     }
 
+    if pipeline.hol_values && pipeline.preserve_api {
+        return Err(
+            "--hol-values requires a closed export and conflicts with --preserve-api".into(),
+        );
+    }
     if roundtrip && (pipeline != PipelineOptions::default() || keep_unused_copy) {
         return Err("--roundtrip cannot be combined with analysis or pass options".into());
     }
@@ -175,13 +184,14 @@ fn parse_args() -> Result<Config, String> {
 }
 
 fn help_text() -> String {
-    "usage: cargo opt [package-path] [--out-dir path] [--keep-unused-copy] [--disable-copy] [--disable-borrow] [--disable-prefer-owned] [--disable-mut] [--disable-last-use] [--disable-closure] [diagnostic options]\n\
+    "usage: cargo opt [package-path] [--out-dir path] [--hol-values | --preserve-api] [--keep-unused-copy] [--disable-copy] [--disable-borrow] [--disable-prefer-owned] [--disable-mut] [--disable-last-use] [--disable-closure] [diagnostic options]\n\
      writes optimized Rust files to <package-path>/opt/src by default\n\
      and generates <package-path>/opt/Cargo.toml for cargo run-opt\n\
      --roundtrip prints and reparses without optimization\n\
      --analysis-only analyzes the input without writing a crate\n\
      --analysis-report PATH writes the package analysis as JSON\n\
      --keep-unused-copy keeps generated _copy functions even when no call site uses them\n\
+     --hol-values uses the closed HOL value contract and rewrites exported signatures in place\n\
      --preserve-api keeps derives, bounds and aliases and restricts new helpers to the crate\n\
      --disable-copy skips Copyability recovery\n\
      --disable-borrow skips Borrow analysis and rewriting\n\
@@ -191,7 +201,8 @@ fn help_text() -> String {
      --disable-closure skips closure cleanup\n\
      --disable-binding-cleanup skips trailing-binding cleanup only (diagnostic option)\n\
      --disable-closure-cleanup is an alias for --disable-closure\n\
-     --disable-match-cleanup skips both match-cleanup phases (diagnostic option)"
+     --disable-match-cleanup skips final match cleanup (diagnostic option)\n\
+     --disable-literal-packing keeps expanded HOL string constructors"
         .to_string()
 }
 

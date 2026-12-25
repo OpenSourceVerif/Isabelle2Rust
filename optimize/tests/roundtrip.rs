@@ -31,6 +31,9 @@ fn compare(name: &str, source: &str, main: &str) {
     compare_raw(name, source, main, 0)
 }
 fn compare_raw(name: &str, source: &str, main: &str, raw: usize) {
+    compare_options(name, source, main, raw, Options::default());
+}
+fn compare_options(name: &str, source: &str, main: &str, raw: usize, options: Options) {
     let dir = std::env::temp_dir().join(format!("stage2-{}-{name}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let run = |text: &str| {
@@ -54,10 +57,7 @@ fn compare_raw(name: &str, source: &str, main: &str, raw: usize) {
         result.stdout
     };
     let expected = run(source);
-    for result in [
-        roundtrip(input(source)),
-        optimize(input(source), Options::default()),
-    ] {
+    for result in [roundtrip(input(source)), optimize(input(source), options)] {
         let out = result.unwrap();
         let file = &out.files[0];
         assert_eq!(file.raw, raw, "{}", out.report);
@@ -243,7 +243,10 @@ fn disk_output_formats_only_the_generated_runs() {
     let opaque = "// @isabelle2rust:raw_code_module\r\npub fn opaque() {{   }}  \r\n";
     for mode in [None, Some(Options::default())] {
         let mut sources = input(&text);
-        sources.push(Source { module: "crate::opaque".into(), source: opaque.into() });
+        sources.push(Source {
+            module: "crate::opaque".into(),
+            source: opaque.into(),
+        });
         let package = emit(sources, mode).unwrap();
         let file = &package.files[0];
         assert_eq!((file.parsed, file.raw), (2, 1));
@@ -253,4 +256,239 @@ fn disk_output_formats_only_the_generated_runs() {
         assert_eq!(package.files[1].source, opaque);
         syn::parse_file(&file.source).unwrap();
     }
+}
+
+#[test]
+fn reordered_alias_selects_by_expanded_arguments() {
+    compare(
+        "flip",
+        r#"
+        #[derive(Clone)] pub enum Pair<A,B>{ P(A,B) }
+        pub type Flip<A,B> = Pair<B,A>;
+        pub fn dup<A:Clone,B:Clone>(p:Flip<A,B>)->(A,A){
+            let Pair::P(_,a)=p; (a.clone(),a.clone())
+        }
+        pub fn go(p:Pair<bool,String>)->(String,String){dup(p)}
+        pub fn yes(p:Pair<String,bool>)->(bool,bool){dup(p)}
+    "#,
+        r#"println!("{:?} {:?}",go(Pair::P(true,String::from("a"))),yes(Pair::P(String::new(),false)))"#,
+    );
+}
+
+#[test]
+fn alias_order_must_not_bypass_observable_clone() {
+    compare_raw(
+        "observed_flip",
+        r#"
+        pub struct Odd(pub u32);
+        impl Copy for Odd {}
+        impl Clone for Odd {fn clone(&self)->Self{Odd(self.0+1)}}
+        #[derive(Clone)] pub enum Pair<A,B>{ P(A,B) }
+        pub type Flip<A,B> = Pair<B,A>;
+        pub fn dup<A:Clone,B:Clone>(p:Flip<A,B>)->(A,A){
+            let Pair::P(_,a)=p; (a.clone(),a.clone())
+        }
+        pub fn go(p:Pair<bool,Odd>)->(Odd,Odd){dup(p)}
+    "#,
+        r#"let (a,b)=go(Pair::P(true,Odd(1)));println!("{} {}",a.0,b.0)"#,
+        1,
+    );
+}
+
+#[test]
+fn canonical_parameters_do_not_hide_concrete_types() {
+    compare(
+        "alias_capture",
+        r#"
+        use std::rc::Rc;
+        #[derive(Clone)] pub enum I2rT0{Value}
+        pub fn f<A>(x:Rc<dyn Fn(Rc<dyn Fn(A)->I2rT0>,A)->I2rT0>)->Rc<dyn Fn(Rc<dyn Fn(A)->I2rT0>,A)->I2rT0>{x}
+    "#,
+        r#"let g:Rc<dyn Fn(Rc<dyn Fn(bool)->I2rT0>,bool)->I2rT0>=Rc::new(|f,x|f(x)); let _=f::<bool>(g);"#,
+    );
+}
+
+#[test]
+fn private_reexports_remain_callable() {
+    compare(
+        "reexport",
+        r#"
+        pub mod outer {
+            mod inner {
+                #[derive(Clone)] pub enum T { Node(Box<bool>) }
+                pub fn read(x:T)->bool{match x{T::Node(_)=>true}}
+                pub fn dup<A:Clone>(x:A)->(A,A){(x.clone(),x.clone())}
+            }
+            pub use inner::{T,read as view,dup as twice};
+        }
+        pub fn go(t:outer::T)->(bool,(bool,bool)){(outer::view(t),outer::twice(true))}
+    "#,
+        r#"println!("{:?}",go(outer::T::Node(Box::new(true))))"#,
+    );
+}
+
+#[test]
+fn observable_reference_counts_keep_the_last_clone() {
+    compare("rc_count",
+        "use std::rc::Rc; pub fn counts(x:Rc<u32>)->(Rc<u32>,usize){let y=x.clone();(y.clone(),Rc::strong_count(&x))}",
+        "let (a,b)=counts(std::rc::Rc::new(1)); assert_eq!(b,3); println!(\"{a} {b}\");");
+}
+
+#[test]
+fn destructuring_a_copy_leaf_ends_the_loan_before_reassignment() {
+    compare("let_leaf",
+        "#[derive(Clone)] pub enum T{P(bool,String)}
+        pub fn inspect(mut x:T)->(bool,T){let T::P(b,_)=x.clone();x=T::P(false,String::new());(b,x)}",
+        "let (b,T::P(c,_))=inspect(T::P(true,String::new()));println!(\"{b} {c}\");");
+}
+
+#[test]
+fn a_borrowed_box_projection_cannot_outlive_another_argument_move() {
+    compare("boxed_overlap",
+        "#[derive(Clone)] pub enum T{P(bool,String)}
+         fn read(x:T,y:Box<T>)->(bool,Box<T>){match x{T::P(b,_)=>(b,y)}}
+         pub fn both(x:Box<T>)->(bool,Box<T>){read((*x).clone(),x)}",
+        "let (b,y)=both(Box::new(T::P(true,String::new())));let T::P(c,_)=*y;println!(\"{b} {c}\");");
+}
+
+const LITERAL: &str = "pub enum Literal {
+    ZeroLiteral,
+    Literal(bool, bool, bool, bool, bool, bool, bool, Box<Literal>)
+}";
+
+fn spine(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .rev()
+        .fold("Literal::ZeroLiteral".to_owned(), |tail, byte| {
+            let bits = (0..7)
+                .map(|bit| (byte & (1 << bit) != 0).to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("Literal::Literal({bits}, Box::new({tail}))")
+        })
+}
+
+#[test]
+fn hol_literals_preserve_all_bit_patterns_including_escapes() {
+    let mut source = format!("{LITERAL}\nfn i2r_literal() -> bool {{false}}\n");
+    let mut main = String::new();
+    for (i, bytes) in (0u8..128).collect::<Vec<_>>().chunks(16).enumerate() {
+        source.push_str(&format!(
+            "pub fn sample{i}() -> Literal {{ {} }}\n",
+            spine(bytes)
+        ));
+        main.push_str(&format!(
+            r#"
+            let mut value=sample{i}();
+            while let Literal::Literal(a,b,c,d,e,f,g,tail)=value {{
+                print!("{{:?}}", [a,b,c,d,e,f,g]);
+                value=*tail;
+            }}
+        "#
+        ));
+    }
+    let options = Options {
+        hol_values: true,
+        ..Options::default()
+    };
+    let out = optimize(input(&source), options).unwrap();
+    let text = &out.files[0].source;
+    assert_eq!(text.matches("crate::i2r_literal_(b\"").count(), 8, "{text}");
+    assert_eq!(text.matches("Box::new(").count(), 1, "{text}");
+    compare_options("packed", &source, &main, 0, options);
+}
+
+#[test]
+fn packing_requires_the_hol_contract_and_closed_builtin_spines() {
+    let source = format!(
+        "{LITERAL}\npub fn sample()->Literal{{ {} }}",
+        spine(b"0123456789abcdef")
+    );
+    let hol = Options {
+        hol_values: true,
+        ..Options::default()
+    };
+    let output = |s: &str, options| optimize(input(s), options).unwrap().files.remove(0).source;
+    for options in [
+        Options::default(),
+        Options {
+            disable_literal_packing: true,
+            ..hol
+        },
+        Options {
+            preserve_api: true,
+            ..Options::default()
+        },
+    ] {
+        assert!(!output(&source, options).contains("i2r_literal"));
+    }
+    let dynamic = source
+        .replace("sample()", "sample(tail: Literal)")
+        .replace("Literal::ZeroLiteral", "tail");
+    let shadowed = format!(
+        "pub struct Box<T>(T);\nimpl<T> Box<T> {{ pub fn new(t:T)->Self{{Box(t)}} }}\n{source}"
+    );
+    let wrong_type = source.replace("ZeroLiteral,", "ZeroLiteral, Extra,");
+    let small = format!("{LITERAL}\npub fn tiny()->Literal{{ {} }}", spine(b"hi"));
+    for s in [dynamic, shadowed, wrong_type, small] {
+        assert!(!output(&s, hol).contains("i2r_literal"), "{s}");
+    }
+}
+
+#[test]
+fn packed_literal_avoids_raw_symbols_and_never_consumes_a_dynamic_head() {
+    let tail = spine(b"abcdefghijklmnop");
+    let src=format!("{LITERAL}\npub extern \"C\" fn i2r_literal() {{}}\npub fn make(bit:bool)->Literal {{ Literal::Literal(bit,false,false,false,false,false,false,Box::new({tail})) }}");
+    let out = optimize(
+        input(&src),
+        Options {
+            hol_values: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let text = &out.files[0].source;
+    assert!(
+        text.contains("crate::i2r_literal_(b") && text.contains("Literal::Literal(bit,"),
+        "{text}"
+    );
+}
+
+#[test]
+fn hol_char_lists_preserve_all_eight_bits_and_the_list_type() {
+    let mut source = String::from(
+        "
+        pub enum List<A> { Nil, Cons(A,Box<List<A>>) }
+        pub enum Char { Char(bool,bool,bool,bool,bool,bool,bool,bool) }
+    ",
+    );
+    let mut main = String::new();
+    for (i, bytes) in (0..=u8::MAX).collect::<Vec<_>>().chunks(16).enumerate() {
+        let value = bytes.iter().rev().fold("List::Nil".to_string(), |tail, b| {
+            let bits = (0..8)
+                .map(|bit| (b & (1 << bit) != 0).to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("List::Cons(Char::Char({bits}), Box::new({tail}))")
+        });
+        source.push_str(&format!("pub fn news{i}() -> List<Char> {{ {value} }}\n"));
+        main.push_str(&format!(
+            r#"
+            let mut value=news{i}();
+            while let List::Cons(Char::Char(a,b,c,d,e,f,g,h),tail)=value {{
+                print!("{{:?}}", [a,b,c,d,e,f,g,h]);
+                value=*tail;
+            }}
+        "#
+        ));
+    }
+    let options = Options {
+        hol_values: true,
+        ..Options::default()
+    };
+    let out = optimize(input(&source), options).unwrap();
+    let text = &out.files[0].source;
+    assert_eq!(text.matches("crate::i2r_chars(b\"").count(), 16, "{text}");
+    compare_options("chars", &source, &main, 0, options);
 }

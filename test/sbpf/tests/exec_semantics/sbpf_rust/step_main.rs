@@ -150,6 +150,9 @@ fn run_bench(c: &BenchCase) -> bool {
         c.lr.clone(),
         c.lm.clone(),
         &c.lc,
+        #[cfg(sbpf_version_borrowed)]
+        &c.v,
+        #[cfg(not(sbpf_version_borrowed))]
         c.v.clone(),
         &c.fuel,
         c.ipc.clone(),
@@ -168,6 +171,9 @@ fn run_exported(c: &Case) -> bool {
         list_of_hex(&c.lr_std),
         list_of_hex(&c.lm_std),
         &lc,
+        #[cfg(sbpf_version_borrowed)]
+        &int_of_i64(hex_i64(&c.v)),
+        #[cfg(not(sbpf_version_borrowed))]
         int_of_i64(hex_i64(&c.v)),
         &fuel,
         int_of_i64(hex_i64(&c.ipc)),

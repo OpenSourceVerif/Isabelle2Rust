@@ -34,9 +34,12 @@ impl Context<'_> {
             || matches!(self.symbols.name(*n),"Vec"|"Box"|"String"|"Rc"|"PhantomData"))
         })
     }
-    /// Only generated variants whose actual arguments were checked can
-    /// assume that cloning a type parameter preserves its value.
-    pub fn transparent_params(&self, FnSig::FnSig(n, ..): &FnSig) -> BTreeSet<u64> {
+    /// Outside closed exports, only checked specializations grant this evidence.
+    pub fn transparent_params(&self, sig: &FnSig) -> BTreeSet<u64> {
+        let FnSig::FnSig(n, ..) = sig;
+        if self.index.hol_values {
+            return self.parameters(sig, "Clone");
+        }
         self.index
             .specialized
             .get(&qname(self.module, self.symbols.name(*n)))
@@ -45,7 +48,31 @@ impl Context<'_> {
     }
     /// A user-defined Clone can change the represented value, even with Copy.
     pub fn transparent_clone(&self, t: &Ty, generics: &BTreeSet<u64>) -> bool {
-        fn check(c: &Context, t: &Ty, params: &BTreeSet<u64>, seen: &mut BTreeSet<String>) -> bool {
+        fn check(
+            c: &Context,
+            t: &Ty,
+            params: &BTreeSet<u64>,
+            seen: &mut BTreeSet<String>,
+            boxed: bool,
+        ) -> bool {
+            // Fields and aliases retain the parser's original container syntax.
+            if let Ty::TyContainer(p, rustlight::ast::ContainerKind::CBox, x) = t {
+                // Preserve the bootstrap value contract for boxed AST fields.
+                // Do not generalize it to arbitrary containers or public lists.
+                if c.index.preserve_api
+                    && c.index.bootstrap_runtime
+                    && vec(p.clone())
+                        .iter()
+                        .map(|&i| c.symbols.name(i))
+                        .eq(["Box"])
+                    && c.index.bigint_prelude(c.module)
+                {
+                    return check(c, x, params, seen, true);
+                }
+            }
+            if matches!(t, Ty::TyContainer(..)) {
+                return check(c, &c.canonical(t), params, seen, boxed);
+            }
             if generic_id(t).is_some_and(|n| params.contains(&n)) {
                 return true;
             }
@@ -56,11 +83,23 @@ impl Context<'_> {
                     {
                         return true;
                     }
-                    if !vec(*args.clone()).iter().all(|t| check(c, t, params, seen)) {
+                    if boxed
+                        && c.index
+                            .resolve(c.module, &written(p), c.symbols, |k| {
+                                k == "crate::Bytes::List"
+                            })
+                            .is_some()
+                    {
+                        return true;
+                    }
+                    if !vec(*args.clone())
+                        .iter()
+                        .all(|t| check(c, t, params, seen, boxed))
+                    {
                         return false;
                     }
                     let Some(k) = c.ty_name(t) else {
-                        return c.standard_container(p);
+                        return c.standard_container(p) || c.index.hol_values;
                     };
                     if c.index.custom_clone.contains(&k) || c.index.drops.contains(&k) {
                         return false;
@@ -75,25 +114,33 @@ impl Context<'_> {
                     };
                     let params = d.params.iter().copied().collect();
                     let safe = if let Some(t) = &d.alias {
-                        check(&inner, t, &params, seen)
+                        check(&inner, t, &params, seen, boxed)
                     } else {
                         d.clone
                             && d.fields.iter().all(|(_, f)| {
                                 field_types(f)
                                     .iter()
-                                    .all(|t| check(&inner, t, &params, seen))
+                                    .all(|t| check(&inner, t, &params, seen, boxed))
                             })
                     };
                     seen.remove(&k);
                     safe
                 }
-                Ty::TyBox(x) | Ty::TyArray(x, _) => check(c, x, params, seen),
-                Ty::TyTuple(xs) => vec(*xs.clone()).iter().all(|x| check(c, x, params, seen)),
-                Ty::TyInfer | Ty::TySelf | Ty::TyVar(_) => false,
+                Ty::TyBox(x) | Ty::TyArray(x, _) => check(c, x, params, seen, boxed),
+                Ty::TyTuple(xs) => vec(*xs.clone())
+                    .iter()
+                    .all(|x| check(c, x, params, seen, boxed)),
+                Ty::TyRc(t)
+                    if c.index.observe_rc
+                        || (c.index.unwrap_rc && !matches!(t.as_ref(), Ty::TyDynFn(..))) =>
+                {
+                    false
+                }
+                Ty::TyInfer | Ty::TySelf | Ty::TyVar(_) => c.index.hol_values,
                 _ => true,
             }
         }
-        check(self, t, generics, &mut BTreeSet::new())
+        check(self, t, generics, &mut BTreeSet::new(), false)
     }
     pub fn is_copy(&self, ty: &Ty, params: &BTreeSet<u64>) -> bool {
         if generic_id(ty).is_some_and(|n| params.contains(&n)) {
@@ -173,7 +220,7 @@ impl Context<'_> {
         let FnSig::FnSig(_, gs, _, _, ws) = sig;
         let mut result = BTreeSet::new();
         let has = |bs: List<Bound>| {
-            vec(bs).into_iter().any(|b|matches!(b,Bound::BTrait(p,_) if vec(p.clone()).last().is_some_and(|&i|self.symbols.name(i)==required)))
+            vec(bs).into_iter().any(|b|matches!(b,Bound::BTrait(p,_) if self.index.standard_trait(self.module,&vec(p.clone()),self.symbols,required)))
         };
         for g in vec(gs.clone()) {
             if let Gparam::GPType(n, b) = g {
@@ -210,16 +257,7 @@ impl Context<'_> {
         }
         if let Ty::TyAdt(p, _) = &mut t {
             if let Some(full) = self.index.datatype(self.module, &written(p), self.symbols) {
-                let ids: Option<Vec<_>> = full
-                    .split("::")
-                    .map(|n| {
-                        self.symbols
-                            .names
-                            .iter()
-                            .position(|v| v == n)
-                            .map(|i| i as u64)
-                    })
-                    .collect();
+                let ids: Option<Vec<_>> = full.split("::").map(|n| self.symbols.id(n)).collect();
                 if let Some(ids) = ids {
                     *p = ast_path(ids);
                 }
@@ -255,6 +293,46 @@ impl Context<'_> {
         }
         current
     }
+    /// Interpret formal types at the declaration and actual types at the
+    /// call. In particular, an alias can permute or nest its parameters.
+    pub fn infer_arguments(
+        &self,
+        e: &Expr,
+        ts: &List<Ty>,
+        args: &List<Expr>,
+        types: &Types,
+    ) -> Option<BTreeMap<u64, Ty>> {
+        let key = self.index.function(self.module, e, self.symbols)?;
+        let FnSig::FnSig(_, gs, formal, _, _) = self.index.funcs.get(&key)?;
+        let dc = Context {
+            module: key.rsplit_once("::")?.0,
+            ..*self
+        };
+        let generic: Vec<_> = vec(gs.clone())
+            .into_iter()
+            .filter_map(|g| match g {
+                Gparam::GPType(n, _) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let params = generic.iter().copied().collect();
+        let mut sub = BTreeMap::new();
+        let explicit = match kind(e) {
+            Ekind::EPath(_, xs) if xs.clone().pop().is_some() => xs,
+            _ => ts,
+        };
+        for (n, t) in generic.into_iter().zip(vec(explicit.clone())) {
+            if !matches!(t, Ty::TyInfer) {
+                sub.insert(n, self.underlying(&t));
+            }
+        }
+        for ((_, p), a) in vec(formal.clone()).iter().zip(vec(args.clone())) {
+            if let Some(t) = infer(&a, types, self) {
+                unify(&dc, p, self, &t, &params, &mut sub)?;
+            }
+        }
+        Some(sub)
+    }
     pub fn call_type(
         &self,
         e: &Expr,
@@ -263,7 +341,7 @@ impl Context<'_> {
         types: &Types,
     ) -> Option<Ty> {
         let name = self.index.function(self.module, e, self.symbols)?;
-        let FnSig::FnSig(_, gs, formal, r, _) = self.index.funcs.get(&name)?;
+        let FnSig::FnSig(_, gs, _, r, _) = self.index.funcs.get(&name)?;
         let Opt::Some(r) = r else {
             return Some(Ty::TyUnit);
         };
@@ -276,21 +354,16 @@ impl Context<'_> {
                 _ => None,
             })
             .collect();
-        if generic.is_empty() {
+        // Generic arguments irrelevant to the result need not be inferred.
+        fn depends(t: &Ty, generic: &[u64]) -> bool {
+            let mut found = generic_id(t).is_some_and(|id| generic.contains(&id));
+            type_children(&mut t.clone(), |ch| found |= depends(ch, generic));
+            found
+        }
+        if generic.is_empty() || (!self.index.preserve_api && !depends(r, &generic)) {
             return Some(dc.underlying(r));
         }
-        let keys = generic.iter().copied().collect();
-        let mut sub = BTreeMap::new();
-        for ((_, p), a) in vec(formal.clone()).iter().zip(vec(args.clone())) {
-            if let Some(t) = infer(&a, types, self) {
-                unify(p, &t, &keys, &mut sub);
-            }
-        }
-        let explicit = match kind(e) {
-            Ekind::EPath(_, xs) if xs.clone().pop().is_some() => xs,
-            _ => ts,
-        };
-        sub.extend(generic.iter().copied().zip(vec(explicit.clone())));
+        let sub = self.infer_arguments(e, ts, args, types)?;
         if generic.iter().any(|n| !sub.contains_key(n)) {
             return None;
         }
@@ -319,15 +392,33 @@ fn standard_container_path(ids: &[u64], c: &Context) -> bool {
                 _ => "crate::std::marker::PhantomData",
             };
             !c.index.data.contains_key(&qname(c.module, name))
-                && ((*name == "Box" && c.index.unshadowed(c.module, name))
+                && ((*name == "Box" && c.index.prelude_box(c.module))
                     || c.index.imports_standard_type(c.module, name, standard))
         }
         _ => false,
     }
 }
 
+fn imported_identity(f: &Expr, c: &Context) -> bool {
+    let Some(p) = path(f) else { return false };
+    let [id] = p.as_slice() else { return false };
+    [
+        "crate::::std::convert::identity",
+        "crate::std::convert::identity",
+    ]
+    .iter()
+    .any(|target| {
+        c.index
+            .imports_standard_type(c.module, c.symbols.name(*id), target)
+    })
+}
+
 pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
     use Ekind::*;
+    let same = |x: &Ty, y: &Ty| {
+        let text = |t: &Ty| vec(rustlight::printer::type_text(c.symbols.table(), t.clone()));
+        text(x) == text(y)
+    };
     if let Some(id) = local(e) {
         return types.get(&id).cloned();
     }
@@ -348,6 +439,11 @@ pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
             m.clone(),
             Box::new(infer(x, types, c)?),
         )),
+        EUnOp(Uop::OpNot, x)
+            if !c.index.preserve_api && matches!(infer(x, types, c), Some(Ty::TyBool)) =>
+        {
+            Some(Ty::TyBool)
+        }
         EUnOp(Uop::OpDeref, x) => match infer(x, types, c)? {
             Ty::TyBox(t) | Ty::TyRef(_, _, t) => Some(*t),
             _ => None,
@@ -378,6 +474,36 @@ pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
                 }
             }
         },
+        EIf(_, yes, no) if !c.index.preserve_api => {
+            let Blk::Body(_, tail) = yes.as_ref();
+            let (Opt::Some(a), Opt::Some(b)) = (tail.as_ref(), no.as_ref()) else {
+                return None;
+            };
+            let t = infer(a, types, c)?;
+            same(&infer(b, types, c)?, &t).then_some(t)
+        }
+        EMatch(_, arms) if !c.index.preserve_api => {
+            let mut results = vec(*arms.clone())
+                .into_iter()
+                .filter_map(|Arm::Arm(_, _, body)| {
+                    (!matches!(kind(&body), EPanic(..))).then(|| infer(&body, types, c))
+                });
+            let t = results.next()??;
+            results
+                .all(|other| other.is_some_and(|u| same(&u, &t)))
+                .then_some(t)
+        }
+        ETraitCall(tr, owner, n, _, _) if !c.index.preserve_api => {
+            let key = c
+                .index
+                .resolve(c.module, &vec(tr.clone()), c.symbols, |k| {
+                    c.index.trait_results.contains_key(k)
+                })?;
+            match c.index.trait_results[&key].get(n)? {
+                Ty::TySelf => Some(c.canonical(owner)),
+                t => Some(t.clone()),
+            }
+        }
         EArray(xs) => {
             let xs = vec(*xs.clone());
             Some(Ty::TyArray(
@@ -398,8 +524,36 @@ pub fn infer(e: &Expr, types: &Types, c: &Context) -> Option<Ty> {
                 .map(|x| infer(x, types, c))
                 .collect::<Option<Vec<_>>>()?,
         )))),
+        ECall(f, ts, args) if !c.index.preserve_api && imported_identity(f, c) => {
+            let xs = vec(*args.clone());
+            if xs.len() != 1 {
+                return None;
+            }
+            let ts = match kind(f) {
+                EPath(_, t) if t.clone().pop().is_some() => t,
+                _ => ts,
+            };
+            vec(ts.clone())
+                .into_iter()
+                .next()
+                .map(|t| c.canonical(&t))
+                .or_else(|| infer(&xs[0], types, c))
+        }
         ECall(f, ts, args) => c
             .call_type(f, ts, args, types)
+            .or_else(|| {
+                if c.index.preserve_api {
+                    return None;
+                }
+                let EUnOp(Uop::OpDeref, base) = kind(f) else {
+                    return None;
+                };
+                let Ty::TyRc(t) = infer(base, types, c)? else {
+                    return None;
+                };
+                let Ty::TyDynFn(_, r) = *t else { return None };
+                Some(*r)
+            })
             .or_else(|| ctor_type(&path(f)?, ts, Some(args), None, types, c)),
         ECtor(p, ts, xs) => ctor_type(&written(p), ts, Some(xs), None, types, c),
         EStruct(p, ts, fs) => ctor_type(&written(p), ts, None, Some(fs), types, c),
@@ -447,20 +601,21 @@ fn ctor_type(
             module: &d.module,
             ..*c
         };
-        let mut collect = |formal: &Ty, value: &Expr| {
+        let mut collect = |formal: &Ty, value: &Expr| -> Option<()> {
             if let Some(t) = infer(value, types, c) {
-                unify(&dc.canonical(formal), &t, &params, &mut sub);
+                unify(&dc, formal, c, &t, &params, &mut sub)?;
             }
+            Some(())
         };
         if let Some(xs) = args {
             for (ft, x) in field_types(fields).iter().zip(vec(xs.clone())) {
-                collect(ft, &x);
+                collect(ft, &x)?;
             }
         }
         if let (Some(xs), Fields::FNamed(fs)) = (named, fields) {
             let fs: BTreeMap<_, _> = vec(fs.clone()).into_iter().map(|(_, pair)| pair).collect();
             for (n, x) in vec(xs.clone()) {
-                collect(fs.get(&n)?, &x);
+                collect(fs.get(&n)?, &x)?;
             }
         }
         actual = d
@@ -549,20 +704,59 @@ pub fn pattern_types(p: &Pat, ty: &Ty, types: &mut Types, c: &Context) {
         _ => (),
     }
 }
-pub(crate) fn unify(formal: &Ty, actual: &Ty, params: &BTreeSet<u64>, out: &mut BTreeMap<u64, Ty>) {
-    if let Some(n) = generic_id(formal).filter(|n| params.contains(n)) {
-        out.insert(n, actual.clone());
-        return;
-    }
-    match (formal, actual) {
-        (Ty::TyAdt(_, a), Ty::TyAdt(_, b)) | (Ty::TyTuple(a), Ty::TyTuple(b)) => {
-            for (x, y) in vec(*a.clone()).iter().zip(vec(*b.clone())) {
-                unify(x, &y, params, out);
-            }
+fn unify(
+    dc: &Context,
+    formal: &Ty,
+    c: &Context,
+    actual: &Ty,
+    params: &BTreeSet<u64>,
+    out: &mut BTreeMap<u64, Ty>,
+) -> Option<()> {
+    let formal = dc.underlying(formal);
+    let actual = c.underlying(actual);
+    if let Some(n) = generic_id(&formal).filter(|n| params.contains(n)) {
+        if let Some(prior) = out.get(&n) {
+            let text = |t: &Ty| vec(rustlight::printer::type_text(c.symbols.table(), t.clone()));
+            return (text(prior) == text(&actual)).then_some(());
         }
+        out.insert(n, actual);
+        return Some(());
+    }
+    match (&formal, &actual) {
+        (Ty::TyAdt(p, a), Ty::TyAdt(q, b))
+            if written(p) == written(q)
+                && (dc.module == c.module
+                    || (dc.ty_name(&formal).is_some()
+                        && dc.ty_name(&formal) == c.ty_name(&actual))) =>
+        {
+            unify_list(dc, a, c, b, params, out)?;
+        }
+        (Ty::TyTuple(a), Ty::TyTuple(b)) => unify_list(dc, a, c, b, params, out)?,
         (Ty::TyBox(x), Ty::TyBox(y))
         | (Ty::TyRc(x), Ty::TyRc(y))
-        | (Ty::TyRef(_, _, x), Ty::TyRef(_, _, y)) => unify(x, y, params, out),
+        | (Ty::TyRef(_, Mut::Shared, x), Ty::TyRef(_, Mut::Shared, y))
+        | (Ty::TyRef(_, Mut::Mut, x), Ty::TyRef(_, Mut::Mut, y)) => {
+            unify(dc, x, c, y, params, out)?
+        }
+        // A coercion or an unsupported type supplies no evidence.
         _ => (),
     }
+    Some(())
+}
+fn unify_list(
+    dc: &Context,
+    a: &List<Ty>,
+    c: &Context,
+    b: &List<Ty>,
+    params: &BTreeSet<u64>,
+    out: &mut BTreeMap<u64, Ty>,
+) -> Option<()> {
+    let (a, b) = (vec(a.clone()), vec(b.clone()));
+    if a.len() != b.len() {
+        return None;
+    }
+    for (x, y) in a.iter().zip(b) {
+        unify(dc, x, c, &y, params, out)?;
+    }
+    Some(())
 }

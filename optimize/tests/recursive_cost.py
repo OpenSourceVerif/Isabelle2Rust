@@ -46,7 +46,7 @@ def run(binary, folder, step):
     if len(coverage)!=1 or coverage[0]["original_fragments"]:
         raise RuntimeError("lost coverage")
     code = (result / "src/lib.rs").read_text()
-    if "read_borrowed" not in code:
+    if "fn read(t: &Tree)" not in code:
         raise RuntimeError("recursive borrow was disabled")
     probe = folder / "probe.rs"
     probe.write_text(code + HARNESS)
