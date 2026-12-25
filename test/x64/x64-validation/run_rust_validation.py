@@ -154,6 +154,10 @@ def rustflags(adapter: Adapter) -> str:
         module = adapter.source_module.read_text(encoding="utf-8")
         if re.search(r"pub\s+fn\s+x64_encode\s*\(\s*ins\s*:\s*&Instruction", module):
             flags.append("--cfg x64_encoder_borrowed")
+    if adapter.name == "stepper":
+        module = adapter.source_module.read_text(encoding="utf-8")
+        if re.search(r"pub\s+fn\s+x64_step_test\s*\(\s*bits\s*:\s*&", module):
+            flags.append("--cfg x64_bits_borrowed")
     return " ".join(flags)
 
 

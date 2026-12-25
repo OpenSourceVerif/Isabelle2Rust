@@ -290,7 +290,7 @@ def optimization_round(
         destination = output_root / f"{index:03d}-{theory.stem}"
         if destination.exists():
             shutil.rmtree(destination)
-        command = [str(OPTIMIZER), str(source), "--out-dir", str(destination)]
+        command = [str(OPTIMIZER), str(source), "--hol-values", "--out-dir", str(destination)]
         started = time.perf_counter()
         completed = subprocess.run(
             command,
