@@ -369,3 +369,24 @@ pub fn known<A:Clone,B:Clone>(x:Either<A,B>)->bool {match x.clone() {Either::<A,
         "assert!(known(&Either::<bool,u8>::Left(true)));",
     );
 }
+
+#[test]
+fn concrete_sum_result_fixes_both_pattern_witnesses() {
+    let src = r#"
+pub enum Sum<A,B> { Inl(A), Inr(B) }
+pub fn sum_decode(n:u8)->Sum<u8,u8>{ if n==0 { Sum::Inl(n) } else { Sum::Inr(n) } }
+pub fn int_decode(n:u8)->u8{ match sum_decode(n.clone()) {
+    Sum::<_, u8>::Inl(a) => a.clone(),
+    Sum::<u8, _>::Inr(b) => b.clone(),
+    _ => panic!("non-exhaustive match")
+} }
+"#;
+    let caller = "assert_eq!(int_decode(0),0); assert_eq!(int_decode(9),9);";
+    run("sum_source", src, caller);
+    let out = optimize(input(src), closed()).unwrap().files.remove(0);
+    assert_eq!((out.parsed, out.raw), (3, 0), "{}", out.source);
+    for redundant in ["panic!", "identity", ".clone()"] {
+        assert!(!out.source.contains(redundant), "{}", out.source);
+    }
+    run("sum_result", &out.source, caller);
+}
