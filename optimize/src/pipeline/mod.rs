@@ -38,7 +38,11 @@ fn optimize_package(
         layout,
         symbols: mut s,
         raw,
-    } = parse(sources, options.is_some());
+    } = parse(
+        sources,
+        options.is_some(),
+        options.is_some_and(|o| o.hol_values),
+    );
     let Some(options) = options else {
         return render(
             layout,

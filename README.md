@@ -41,8 +41,8 @@ RustLightAST/               # Stage 1 frontend from rustlight-theories
 ```
 
 The Stage 2 optimizer on `main`, `rustlight-theories` and `refactor/stage2`
-uses the sibling RustLightAST frontend. The tested revision is
-`77e3b108885a825ee1f46d8201beb3efac506b3a`. See [Stage 2](optimize/README.md)
+uses the root package of the sibling RustLightAST checkout on
+`rustlight-theories`. See [Stage 2](optimize/README.md)
 for the build, API and bootstrap commands. For the historical RustModule
 pipeline, use Isabelle2Rust `8a0722a9` with RustLightAST `897fec38` in
 a separate directory.
@@ -142,13 +142,12 @@ export OCAML_VERSION="$(ocamlopt -version)"
 
 `OCAML_VERSION` selects the version expected by the SBPF test runners.
 
-Clone both repositories into a new workspace and select the tested frontend.
+Clone both repositories into a new workspace with the current RustLight frontend.
 
 ```bash
 mkdir Isabelle2Rust-workspace
 cd Isabelle2Rust-workspace
 git clone -b rustlight-theories https://github.com/OpenSourceVerif/RustLightAST.git
-git -C RustLightAST switch --detach 77e3b108885a825ee1f46d8201beb3efac506b3a
 git clone -b main https://github.com/OpenSourceVerif/Isabelle2Rust.git
 cd Isabelle2Rust
 make oa-frontend

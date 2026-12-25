@@ -1,6 +1,6 @@
 # RustLight Stage 2 所有权优化器
 
-`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。三个分支 `main`、`rustlight-theories` 和 `refactor/stage2` 都使用相邻的 RustLightAST，验收版本为 `77e3b108`。旧 RustModule 入口请在独立目录配对 Isabelle2Rust `8a0722a9` 与 RustLightAST `897fec38`。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
+`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。三个分支 `main`、`rustlight-theories` 和 `refactor/stage2` 都只依赖相邻 RustLightAST 的 `rustlight-theories` 分支根包。旧 RustModule 入口请在独立目录配对 Isabelle2Rust `8a0722a9` 与 RustLightAST `897fec38`。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
 
 历史图谱对应重构前的目录。[打开 OA 调用与数据流图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [阅读阶段说明与入口保留条件](FLOW.md)
 
@@ -107,7 +107,8 @@ cargo +1.94.0 check --offline --manifest-path /tmp/oa-tree/Cargo.toml
 - 比较和索引保留跨操作数的临时借用。局部解构允许通过短作用域带出多个 Copy 字段。已有整体副本且只需物化一个字段时，允许改成字段复制。可直接移交的参数仍受 PreferOwned 限制。
 - 局部 Rc 优化要求带显式标量返回类型的标准闭包，捕获只以共享实参使用，调用在结果元组开头连续出现且实参为字面量。将构造和调用放入同一块后，再移交原值。逃逸或证据不足时保留拥有型捕获。
 - 删除非发散匹配臂时检查结果类型依赖。可确定局部枚举的标量类型实参时补回注型，其余含未确定空构造器或强制转换的情形保留类型证据。对简单 HOL 签名按调用实参传播 Clone 需求，未知调用、复杂约束和逃逸闭包走保守路径。
-- RustLight 不直接接受的元组变体模式仅在直接匹配已注型参数、类型路径和逐项实参相符时省去冗余显式实参，再交回原解析器。原文模块保持原样。
+- 解析器只在已有类型依据时消去匹配模式里的冗余类型实参。若顶层分段隐藏了被调函数的返回类型，Stage 2 尝试把同一文件中唯一的签名交给解析器，随后丢弃临时声明。对有明确参数类型的函数、方法和闭包，第一条语句可使用参数类型。仅在 `--hol-values` 下把参数的无参 clone 当作同类型值。未能确认的模式保留原文。
+- 格式化 panic 必须保留借用和字符串载荷。生成器按固定协议构造的 String 仍可直接交给 panic_any。
 
 [验收步骤](ACCEPTANCE.md#论文反例与分配检查)覆盖固定理论导出、外部调用者、开关组合和堆分配。
 
