@@ -1,6 +1,6 @@
 # RustLight Stage 2 所有权优化器
 
-`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。这个分支依赖相邻的 RustLightAST/rustlight-theories。旧 RustModule 入口在 Isabelle2Rust/main，依赖 RustLightAST/main。两组代码分别检出。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
+`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。三个分支 `main`、`rustlight-theories` 和 `refactor/stage2` 都使用相邻的 RustLightAST，验收版本为 `77e3b108`。旧 RustModule 入口请在独立目录配对 Isabelle2Rust `8a0722a9` 与 RustLightAST `897fec38`。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
 
 历史图谱对应重构前的目录。[打开 OA 调用与数据流图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [阅读阶段说明与入口保留条件](FLOW.md)
 
