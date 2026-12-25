@@ -166,6 +166,9 @@ def main() -> int:
     env["RUSTFLAGS"] = "-Awarnings"
     if os.environ.get("SBPF_STAGE") == "2":
         env["RUSTFLAGS"] += " --cfg sbpf_stage2"
+        signature = re.search(r"pub\s+fn\s+step_test\s*\(([^)]*)\)", export_rs.read_text(encoding="utf-8"))
+        if signature and re.search(r"\bv\s*:\s*&", signature.group(1)):
+            env["RUSTFLAGS"] += " --cfg sbpf_version_borrowed"
     if os.environ.get("SBPF_NO_BIGINT") == "1":
         env["RUSTFLAGS"] += " --cfg sbpf_no_bigint"
 

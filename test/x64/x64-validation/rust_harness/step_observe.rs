@@ -30,6 +30,8 @@ pub fn x64_step_observe(
     lr: List<BigInt>,
     lm: List<BigInt>,
 ) -> Vec<u64> {
+    #[cfg(x64_bits_borrowed)]
+    let bits = &bits;
     let outcome = x64_step_test(bits, lbin, lc, lr, lm);
     let registers = match outcome {
         Outcome::Stuck => return Vec::new(),

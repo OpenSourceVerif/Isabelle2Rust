@@ -59,11 +59,11 @@ STAGES = {
     "Stage-1": ("stage1", [], False),
     "Stage-2 minus Last-Use": (
         "stage2-no-last-use",
-        ["--disable-last-use"],
-        False,
+        ["--hol-values", "--disable-last-use"],
+        True,
     ),
-    "Stage-2 minus Borrow": ("stage2-no-borrow", ["--disable-borrow"], False),
-    "Stage-2 Full": ("stage2-full", [], False),
+    "Stage-2 minus Borrow": ("stage2-no-borrow", ["--hol-values", "--disable-borrow"], False),
+    "Stage-2 Full": ("stage2-full", ["--hol-values"], False),
 }
 
 STAGE2_IMPLEMENTATIONS = [
