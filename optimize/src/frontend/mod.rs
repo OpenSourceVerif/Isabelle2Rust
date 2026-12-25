@@ -1,4 +1,5 @@
 mod format;
+mod normalization;
 mod package;
 mod parse;
 mod print;

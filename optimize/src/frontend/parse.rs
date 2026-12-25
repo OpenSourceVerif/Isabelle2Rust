@@ -62,7 +62,7 @@ fn split(source: &str) -> Vec<&str> {
     parts
 }
 // Raw code can contribute declarations without ever becoming a rewrite target.
-fn declaration(fragment: &str) -> Option<String> {
+pub(super) fn declaration(fragment: &str) -> Option<String> {
     let tokens = TokenStream::from_str(fragment).ok()?;
     for t in tokens {
         if let TokenTree::Ident(id) = t {
@@ -195,91 +195,7 @@ fn collect_facts(fragment: &str, module: &str, tab: &mut Symbols, facts: &mut Mo
     }
 }
 
-// RustLight represents tuple variants as PCtor, without a turbofish.
-// Recover that representation only when matching the typed parameter
-// itself. A computed scrutinee may need those arguments for inference.
-fn typed_variant(source: &str, tab: &mut Symbols) -> Option<Module> {
-    use syn::{Expr, FnArg, GenericArgument, Pat, PathArguments, Type};
-    if !source.contains("::<") {
-        return None;
-    }
-    let function = syn::parse_str::<syn::ItemFn>(source).ok()?;
-    let [syn::Stmt::Expr(Expr::Match(m), None)] = function.block.stmts.as_slice() else {
-        return None;
-    };
-    let mut edits = Vec::new();
-    for arm in &m.arms {
-        let pairs: Vec<_> = match (&*m.expr, &arm.pat) {
-            (Expr::Tuple(xs), Pat::Tuple(ps)) if xs.elems.len() == ps.elems.len() => {
-                xs.elems.iter().zip(&ps.elems).collect()
-            }
-            (x, p) => vec![(x, p)],
-        };
-        for (x, p) in pairs {
-            let (Expr::Path(x), Pat::TupleStruct(p)) = (x, p) else {
-                continue;
-            };
-            if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() != 2 {
-                continue;
-            }
-            let owner = p.path.segments.first()?;
-            let PathArguments::AngleBracketed(g) = &owner.arguments else {
-                continue;
-            };
-            let id = x.path.get_ident()?;
-            let ty = function.sig.inputs.iter().find_map(|a| {
-                let FnArg::Typed(a) = a else { return None };
-                let Pat::Ident(binding) = &*a.pat else {
-                    return None;
-                };
-                (binding.ident == *id && binding.by_ref.is_none() && binding.subpat.is_none())
-                    .then_some(&*a.ty)
-            })?;
-            let Type::Path(ty) = ty else { return None };
-            if ty.qself.is_some() || ty.path.leading_colon.is_some() || ty.path.segments.len() != 1
-            {
-                return None;
-            }
-            let typed = ty.path.segments.first()?;
-            let PathArguments::AngleBracketed(args) = &typed.arguments else {
-                return None;
-            };
-            if owner.ident != typed.ident || args.args.len() != g.args.len() {
-                return None;
-            }
-            for (actual, formal) in g.args.iter().zip(&args.args) {
-                match (actual, formal) {
-                    (GenericArgument::Type(Type::Infer(_)), GenericArgument::Type(_)) => (),
-                    (
-                        GenericArgument::Type(Type::Path(a)),
-                        GenericArgument::Type(Type::Path(b)),
-                    ) if a.qself.is_none()
-                        && b.qself.is_none()
-                        && a.path.get_ident().is_some()
-                        && a.path.get_ident() == b.path.get_ident() => {}
-                    _ => return None,
-                }
-            }
-            let span =
-                g.colon2_token?.spans[0].byte_range().start..g.gt_token.span.byte_range().end;
-            edits.push(span);
-        }
-    }
-    if edits.is_empty() {
-        return None;
-    }
-    let mut text = source.to_owned();
-    for range in edits.into_iter().rev() {
-        let fragment = text.get(range.clone())?;
-        if !fragment.starts_with("::<") || !fragment.ends_with('>') {
-            return None;
-        }
-        text.replace_range(range, "");
-    }
-    remap::parse_fragment(&text, tab)
-}
-
-pub(crate) fn parse(sources: Vec<Source>, collect: bool) -> ParsedPackage {
+pub(crate) fn parse(sources: Vec<Source>, collect: bool, hol_values: bool) -> ParsedPackage {
     let mut tab = Symbols::new(&rustlight::util::initial_symtab());
     let mut mods = Modules::new();
     let mut declarations = Modules::new();
@@ -307,15 +223,17 @@ pub(crate) fn parse(sources: Vec<Source>, collect: bool) -> ParsedPackage {
             }
             parts.push(Part::Original(src.source));
         } else {
-            for fragment in split(&src.source) {
+            let fragments = split(&src.source);
+            for &fragment in &fragments {
                 if fragment.trim().is_empty() {
                     continue;
                 }
                 let parsed = if fragment.trim_start().starts_with("#!") {
                     None
                 } else {
-                    remap::parse_fragment(fragment, &mut tab)
-                        .or_else(|| typed_variant(fragment, &mut tab))
+                    remap::parse_fragment(fragment, &mut tab).or_else(|| {
+                        normalization::recover(fragment, &fragments, &mut tab, hol_values)
+                    })
                 };
                 match parsed {
                     Some(module) => {
