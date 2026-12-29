@@ -61,7 +61,14 @@ definition right_probe :: "('a, 'b::marked) pair_box \<Rightarrow> bool"
 definition concrete_probe :: "unit \<Rightarrow> bool \<Rightarrow> bool"
   where "concrete_probe x y = box_read (PairBox x y)"
 
-export_code box_probe_pair_box_inst.unused_box_copy_pair_box
+(* Keep the instance dictionaries used by the Rust trait assertions reachable. *)
+definition export_probe :: "'a::box_probe \<Rightarrow> bool" where
+  "export_probe x = box_read x"
+definition export_pair_probe :: "(unit, bool) pair_box \<Rightarrow> bool" where
+  "export_pair_probe x = export_probe x"
+
+export_code export_pair_probe
+  box_probe_pair_box_inst.unused_box_copy_pair_box
   marked right_mark concrete_right_mark box_read right_probe concrete_probe
   box_probe_pair_box_inst.box_read_pair_box
   in Rust module_name InstanceParameterOrder

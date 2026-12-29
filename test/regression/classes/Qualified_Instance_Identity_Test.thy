@@ -61,7 +61,15 @@ definition left_values :: "bool \<Rightarrow> bool \<times> bool"
 definition right_values :: "bool \<Rightarrow> 'a \<Rightarrow> bool \<times> bool"
   where "right_values b x = (read_probe (RightToken b x), flip_probe (RightToken b x))"
 
-export_code read_probe flip_probe read_left flip_left read_right flip_right left_values right_values
+(* Keep the instance dictionaries used by the Rust trait assertions reachable. *)
+definition export_probe :: "'a::probe \<Rightarrow> bool" where
+  "export_probe x = read_probe x"
+definition export_token_instances where
+  "export_token_instances (l :: bool Left.token) (r :: bool Right.token) =
+     (export_probe l, export_probe r)"
+
+export_code export_token_instances
+  read_probe flip_probe read_left flip_left read_right flip_right left_values right_values
   in Rust module_name QualifiedInstanceIdentity
 
 end

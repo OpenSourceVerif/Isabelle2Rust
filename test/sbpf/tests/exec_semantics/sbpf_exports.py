@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and cache the two Rust stages used by the SBPF tests."""
+"""Build and cache the requested Rust stages used by the SBPF tests."""
 
 from __future__ import annotations
 
@@ -82,13 +82,13 @@ def _write_state(path: Path, state: dict[str, str]) -> None:
     os.replace(temporary, path)
 
 
-def ensure_two_stage_exports(
+def ensure_exports(
     *,
     root: Path,
     theory: str,
     baseline_theory: str,
     stage1_dir: Path,
-    stage2_dir: Path,
+    stage2_dir: Path | None,
     ocaml_dir: Path,
     force_rebuild: bool,
     announce: Announce,
@@ -105,15 +105,10 @@ def ensure_two_stage_exports(
         stage1_dir / "interp_test" / "Cargo.toml",
         stage1_dir / "step_test" / "Cargo.toml",
     ]
-    stage2_outputs = [
-        stage2_dir / "interp_test" / "Cargo.toml",
-        stage2_dir / "step_test" / "Cargo.toml",
-    ]
     ocaml_outputs = [ocaml_dir / "interp_test.ocaml", ocaml_dir / "step_test.ocaml"]
 
     rust_toolchain = os.environ.get("RUST_TOOLCHAIN") or "1.94.0"
     stage1_key = _stage1_fingerprint(root, rust_toolchain)
-    stage2_key = _stage2_fingerprint(root, stage1_key)
     need_stage1 = (
         force_rebuild
         or state.get("stage1") != stage1_key
@@ -122,7 +117,7 @@ def ensure_two_stage_exports(
     )
 
     if need_stage1:
-        announce("two-stage export", f"generating Stage 1 for {theory}")
+        announce("export", f"generating Stage 1 for {theory}")
         rc, _ = run_command(
             ["make", "gen", "DIR=test/sbpf/theory", f"Name={theory}"], cwd=root
         )
@@ -138,13 +133,24 @@ def ensure_two_stage_exports(
             return False
 
     if theory != baseline_theory and any(not path.is_file() for path in ocaml_outputs):
-        announce("two-stage export", f"generating the OCaml baseline {baseline_theory}")
+        announce("export", f"generating the OCaml baseline {baseline_theory}")
         rc, _ = run_command(
             ["make", "gen", "DIR=test/sbpf/theory", f"Name={baseline_theory}"], cwd=root
         )
         if rc != 0:
             return False
 
+    if stage2_dir is None:
+        if not all(path.is_file() for path in stage1_outputs + ocaml_outputs):
+            return False
+        _write_state(state_path, state)
+        return True
+
+    stage2_outputs = [
+        stage2_dir / "interp_test" / "Cargo.toml",
+        stage2_dir / "step_test" / "Cargo.toml",
+    ]
+    stage2_key = _stage2_fingerprint(root, stage1_key)
     need_stage2 = (
         force_rebuild
         or need_stage1
@@ -152,7 +158,7 @@ def ensure_two_stage_exports(
         or any(not path.is_file() for path in stage2_outputs)
     )
     if need_stage2:
-        announce("two-stage export", f"generating Stage 2 for {theory}")
+        announce("export", f"generating Stage 2 for {theory}")
         rc, _ = run_command(
             ["make", "opt", "DIR=test/sbpf/theory", f"Name={theory}"], cwd=root
         )
@@ -167,7 +173,7 @@ def ensure_two_stage_exports(
         state["stage2"] = stage2_key
         _write_state(state_path, state)
     else:
-        announce("two-stage export", "reusing the existing Stage 1 and Stage 2 exports")
+        announce("export", "reusing the existing Stage 1 and Stage 2 exports")
 
     missing = [
         path

@@ -2,7 +2,7 @@
 """Shared SBPF macro-validation orchestration.
 
 This script owns only the language-independent path:
-  1. ensure the BigInt profile is available at Stage 1 and Stage 2,
+  1. ensure the BigInt profile is available at the requested stages,
   2. refresh the local macro-test JSON data derived from sbpf_ocaml/test.ml,
   3. run the OCaml, Stage-1 Rust, and Stage-2 Rust macro runners,
   4. print one combined statistical summary.
@@ -19,7 +19,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from sbpf_exports import ensure_two_stage_exports
+from sbpf_exports import ensure_exports
 
 
 @dataclass
@@ -37,6 +37,7 @@ class StageResult:
         return self.passed + self.failed
 
 
+STAGE1_ONLY = os.environ.get("STAGE1_ONLY") == "1"
 ROOT = Path(__file__).resolve().parents[4]
 EXEC_DIR = ROOT / "test" / "sbpf" / "tests" / "exec_semantics"
 DATA_DIR = ROOT / "test" / "sbpf" / "tests" / "data"
@@ -201,18 +202,18 @@ def print_final_summary(results: list[StageResult]) -> None:
 
 
 def main() -> int:
-    if not ensure_two_stage_exports(
+    if not ensure_exports(
         root=ROOT,
         theory=THEORY,
         baseline_theory=BASELINE_THEORY,
         stage1_dir=STAGE1_EXPORT_DIR,
-        stage2_dir=STAGE2_EXPORT_DIR,
+        stage2_dir=None if STAGE1_ONLY else STAGE2_EXPORT_DIR,
         ocaml_dir=OCAML_EXPORT_DIR,
         force_rebuild=os.environ.get("REBUILD") == "1",
         announce=announce,
         run_command=run_command,
     ):
-        print_final_summary([StageResult("two-stage export", None, None, 1, "generation failed")])
+        print_final_summary([StageResult("export", None, None, 1, "generation failed")])
         return 1
 
     if not refresh_interp_json():
@@ -222,8 +223,9 @@ def main() -> int:
     results = [
         run_stage("OCaml export", OCAML_RUNNER, OCAML_EXPORT_DIR),
         run_stage("Stage-1 Rust export", RUST_RUNNER, STAGE1_EXPORT_DIR, rust_stage=1),
-        run_stage("Stage-2 Rust export", RUST_RUNNER, STAGE2_EXPORT_DIR, rust_stage=2),
     ]
+    if not STAGE1_ONLY:
+        results.append(run_stage("Stage-2 Rust export", RUST_RUNNER, STAGE2_EXPORT_DIR, rust_stage=2))
     print_final_summary(results)
 
     for result in results:

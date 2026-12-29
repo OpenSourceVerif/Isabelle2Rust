@@ -34,12 +34,18 @@ definition "lst6 \<equiv> [''aa'',''bb'',''cc'',''dd'']"
 
 subsection \<open>functions on lists\<close>
 
+(* Evaluate open list examples involving numeric indices and ranges with
+   Main's code equations. Keep the target arithmetic setup for export_code. *)
+setup \<open>Value_Command.add_evaluator
+  (Binding.name "main_nbe", fn _ =>
+    Nbe.dynamic_value (Proof_Context.init_global \<^theory>\<open>Main\<close>)) #> snd\<close>
+
 value "hd [a,b,c,d,e]"
 value "last [a,b,c,d,e]"
 value "tl [a,b,c,d,e]"
 value "butlast [a,b,c,d,e]"
 value "[a,b,c,d,e]!0"
-value "[a,b,c,d,e]!7"
+value [main_nbe] "[a,b,c,d,e]!7"
 value "nths [(1::int)..20] {1,3,5,7}"
 value "nths [(1::int)..20] {5,6,7,8}"
 value "length [(10::int)..20]"
@@ -53,7 +59,7 @@ value "distinct [a,b,c,d,a]"
 
 value "[a,b,c]@[d,e,f]"
 value "concat [[a,b,c],[c,d,e],[e,f,g]]"
-value "replicate 4 a"
+value [main_nbe] "replicate 4 a"
 value "rev [a,b,c,d,e]"
 value "rotate1 [(1::int)..6]"
 value "rotate 4 [(1::int)..10]"
@@ -76,7 +82,7 @@ value "removeAll 2 [(1::int),1,2,2,3,4,5,1,1,6,3,7]"
 
 value "set [a,b,c,d]"
 value "set [(1::int),2,3,4,2,3,4,6]"
-value "zip [a,b,c,d] [(1::int)..8]"
+value [main_nbe] "zip [a,b,c,d] [(1::int)..8]"
 
 
 

@@ -2,8 +2,6 @@ theory ArithmeticInt_Test
   imports Main "Rust.Rust_BigInt_Setup"
 begin
 
-(* Rust_BigInt_Setup maps integer, int, and nat uniformly to BigInt. *)
-
 unbundle bit_operations_syntax
 
 definition int_affine :: "int \<Rightarrow> int \<Rightarrow> int" where

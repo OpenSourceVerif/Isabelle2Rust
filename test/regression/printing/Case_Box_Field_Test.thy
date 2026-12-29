@@ -68,8 +68,12 @@ lemma staged_case_field_two:
   "staged_case_field [a,b] = CaseBranch (Inr (CaseLeaf a, CaseLeaf b))"
   by (simp add: staged_case_field_def)
 
+(* Keep the BranchMerge dictionary used by the Rust trait assertions reachable. *)
+definition export_branch_merge :: "box_case_tree \<Rightarrow> box_case_tree \<Rightarrow> box_case_tree"
+  where "export_branch_merge x y = merge_branch_values x y"
+
 export_code ordinary_case_field nested_case_field staged_case_field
-  irrefutable_case_field merge_branch_values merge_case_fields
+  irrefutable_case_field merge_branch_values merge_case_fields export_branch_merge
   in Rust module_name CaseBoxField
 
 end

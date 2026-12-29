@@ -44,7 +44,14 @@ lemma compare_opaque_observation:
   "compare_opaque p x q y = (x = y)"
   by (simp add: compare_opaque_def compare_payloads_def equal_prod_def equal_bool_def)
 
-export_code pair_compare_payload_pair_inst.unused_pair_copy_payload_pair
+(* Keep the instance dictionaries used by the Rust trait assertions reachable. *)
+definition export_compare :: "'a::pair_compare \<Rightarrow> bool" where
+  "export_compare x = pair_compare x x"
+definition export_payload_compare :: "(opaque_payload, bool) payload_pair \<Rightarrow> bool" where
+  "export_payload_compare x = export_compare x"
+
+export_code export_payload_compare
+  pair_compare_payload_pair_inst.unused_pair_copy_payload_pair
   pair_compare pair_compare_payload_pair_inst.pair_compare_payload_pair
   compare_payloads compare_opaque
   in Rust module_name MethodCallBoundsAlignment

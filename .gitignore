@@ -8,6 +8,8 @@ temp/
 *.py[cod]
 *.lock
 !scripts/isabelle-exported.Cargo.lock
+!scripts/isabelle-validation.Cargo.lock
+!test/sbpf/tests/rbpf/step_test_random/Cargo.lock
 !optimize/**/Cargo.lock
 !evaluation/harness/rq3/sbpf/native/Cargo.lock
 /.isabelle-build.lock

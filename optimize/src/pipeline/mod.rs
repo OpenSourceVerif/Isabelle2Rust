@@ -51,7 +51,7 @@ fn optimize_package(
             serde_json::json!({"mode":"roundtrip"}),
             true,
             format,
-            false,
+            FormatMode::Default,
         );
     };
     let mut index = build_index(&mut mods, &s, raw);
@@ -75,7 +75,14 @@ fn optimize_package(
             report,
         });
     }
-    render(layout, mods, s, report, false, format, options.preserve_api)
+    let mode = if options.hol_values {
+        FormatMode::HolValues
+    } else if options.preserve_api {
+        FormatMode::PreserveApi
+    } else {
+        FormatMode::Default
+    };
+    render(layout, mods, s, report, false, format, mode)
 }
 fn pipeline(
     mods: &mut Modules,

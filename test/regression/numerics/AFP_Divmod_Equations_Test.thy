@@ -1,5 +1,5 @@
 theory AFP_Divmod_Equations_Test
-  imports Rust_BigInt_Setup Rust_Improved_Divmod_Setup "Polynomial_Interpolation.Divmod_Int"
+  imports Rust_BigUint_Setup Rust_Improved_Divmod_Setup "Polynomial_Interpolation.Divmod_Int"
 begin
 
 text \<open>

@@ -19,12 +19,13 @@ def stable_environment():
 
 
 def lock_is_current(manifest: Path):
+    # Honour Cargo's offline setting. A fresh installation may need to fetch
+    # a profile dependency before it can validate the shared lock.
     result = subprocess.run(
         [
             *cargo_command(),
             "metadata",
             "--locked",
-            "--offline",
             "--format-version",
             "1",
             "--manifest-path",
@@ -64,7 +65,6 @@ def main():
         [
             *cargo_command(),
             "generate-lockfile",
-            "--offline",
             "--manifest-path",
             str(manifest),
         ],

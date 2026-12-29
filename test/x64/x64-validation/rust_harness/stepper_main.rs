@@ -5,7 +5,7 @@
 //! to the `_build` copy and delegates directly to the unchanged raw export.
 
 use isabelle_exported::X64_step_test::{List, x64_step_observe};
-use num_bigint::BigInt;
+use isabelle_exported::Rust_Numbers::Int;
 use serde::Deserialize;
 use std::env;
 use std::fs::File;
@@ -45,15 +45,15 @@ fn expected_bits(text: &str) -> u64 {
     signed_bits(text) as u64
 }
 
-fn list_of_i64(values: &[i64]) -> List<BigInt> {
+fn list_of_i64(values: &[i64]) -> List<Int> {
     let mut result = List::Nil;
     for value in values.iter().rev() {
-        result = List::Cons(BigInt::from(*value), Box::new(result));
+        result = List::Cons(Int((*value).into()), Box::new(result));
     }
     result
 }
 
-fn list_of_bits(values: &[String]) -> List<BigInt> {
+fn list_of_bits(values: &[String]) -> List<Int> {
     let values = values
         .iter()
         .map(|value| signed_bits(value))
@@ -116,7 +116,7 @@ fn main() -> ExitCode {
     for case in &cases {
         let actual = panic::catch_unwind(AssertUnwindSafe(|| {
             x64_step_observe(
-                BigInt::from(case.mode),
+                Int(case.mode.into()),
                 list_of_i64(&case.bin),
                 list_of_i64(&case.cr),
                 list_of_bits(&case.ir),

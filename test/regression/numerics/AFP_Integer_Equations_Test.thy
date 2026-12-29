@@ -1,5 +1,5 @@
 theory AFP_Integer_Equations_Test
-  imports Rust_BigInt_Setup Rust_Optimize_Integer_Setup
+  imports Rust_BigUint_Setup Rust_Optimize_Integer_Setup
 begin
 
 text \<open>

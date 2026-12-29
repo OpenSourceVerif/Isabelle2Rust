@@ -117,7 +117,7 @@ cargo +1.94.0 check --offline --manifest-path /tmp/oa-tree/Cargo.toml
 `cargo-opt` 写出 Rust 文件时，解析各片段时使用局部符号表，按首次出现顺序映射回包级符号。RustLight Printer 打印后通过有界队列把纯文本交给 Rust 1.94.0 的 `rustfmt`。AST 留在主线程，文件按原顺序收集。工具链文件已声明 rustfmt 组件。缺少组件时可执行 `rustup component add rustfmt --toolchain 1.94.0`。排版失败时命令报错，在整个包排版成功后才开始写入源码。
 
 - [打印与原文拼接](src/frontend/print.rs) 按原始顺序保留无法解析的片段。标记为原文的整个模块保持字节一致。
-- [排版实现](src/frontend/format.rs) 通过 Rust 词法单元定位可换行的位置，为深层嵌套的表达式预留换行。rustfmt 从标准输入读取，使用固定配置，不扫描子模块，不重排导入和模块。
+- [排版实现](src/frontend/format.rs) 通过 Rust 词法单元定位可换行的位置，为深层嵌套的表达式预留换行。rustfmt 从标准输入读取，使用固定配置，不扫描子模块，不重排导入和模块。仅在 `--hol-values` 下追加 `fn_call_width=1`，限制深层嵌套调用的排版耗时。默认模式和 `--preserve-api` 沿用原参数。
 - `--roundtrip` 在格式化之前检查 Printer 输出能否由 Parser 重新读入。最终磁盘源码另做编译和回归检查。`--analysis-only` 跳过排版。
 - 库调用 `stage2::emit` 与命令行共用排版路径。内存接口 `stage2::optimize`、`stage2::roundtrip` 和 `stage2::optimize_crate` 保持原行为，无需运行外部工具。
 - 自举时沿用 Stage 1 的 `ast.rs`。重新发布前端时使用自举命令，保留这些原始文件并同步更新校验值。

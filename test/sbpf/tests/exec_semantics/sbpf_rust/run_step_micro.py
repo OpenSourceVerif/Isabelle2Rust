@@ -27,7 +27,7 @@ STEP_JSON = Path(os.environ.get("SBPF_STEP_JSON", DATA_DIR / "ocaml_in.json"))
 RUST_DIR = EXEC_DIR / "sbpf_rust"
 
 RUST_TOOLCHAIN = os.environ.get("RUST_TOOLCHAIN", "1.94.0")
-GLUE_VERSION = "step-micro-rust-stable-v2"
+VALIDATION_LOCK = ROOT / "scripts" / "isabelle-validation.Cargo.lock"
 
 
 def rel(path: Path) -> str:
@@ -85,11 +85,10 @@ def check_rust_environment(cargo: list[str]) -> bool:
 
 def ensure_dependency(text: str, name: str, spec: str) -> str:
     pattern = rf"(?m)^{re.escape(name)}\s*=.*$"
+    replacement = f"{name} = {spec}"
     if re.search(pattern, text):
-        return re.sub(pattern, f"{name} = {spec}", text)
-    if "[lints.rust]" in text:
-        return text.replace("[lints.rust]", f"{name} = {spec}\n\n[lints.rust]", 1)
-    return text.rstrip() + f"\n{name} = {spec}\n"
+        return re.sub(pattern, replacement, text)
+    return text.replace("[dependencies]", "[dependencies]\n" + replacement, 1)
 
 
 def prepare_rust_cargo(toml: Path) -> None:
@@ -98,11 +97,10 @@ def prepare_rust_cargo(toml: Path) -> None:
     text = ensure_dependency(text, "serde_json", '"1.0"')
     toml.write_text(text, encoding="utf-8")
 
-    lock_src = ROOT / "scripts" / "isabelle-validation.Cargo.lock"
     lock_dst = toml.parent / "Cargo.lock"
-    if not lock_src.exists():
-        raise FileNotFoundError(f"missing validation lockfile: {lock_src}")
-    shutil.copy2(lock_src, lock_dst)
+    if not VALIDATION_LOCK.exists():
+        raise FileNotFoundError(f"missing validation lockfile: {VALIDATION_LOCK}")
+    shutil.copy2(VALIDATION_LOCK, lock_dst)
 
 
 def file_sha256(path: Path) -> str:
@@ -116,10 +114,11 @@ def file_sha256(path: Path) -> str:
 def cache_key(export_rs: Path, glue_rs: Path) -> dict[str, str]:
     return {
         "rust_toolchain": RUST_TOOLCHAIN,
-        "glue_version": GLUE_VERSION,
+        "runner": file_sha256(Path(__file__)),
+        "lock": file_sha256(VALIDATION_LOCK),
         "sbpf_stage": os.environ.get("SBPF_STAGE", "1"),
         "sbpf_no_bigint": os.environ.get("SBPF_NO_BIGINT", "0"),
-        "export_rs_sha256": file_sha256(export_rs),
+        **{p.name: file_sha256(p) for p in export_rs.parent.glob("*.rs") if p.name != "main.rs"},
         "glue_rs_sha256": file_sha256(glue_rs),
     }
 

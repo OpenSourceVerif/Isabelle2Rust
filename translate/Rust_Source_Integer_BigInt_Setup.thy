@@ -1,15 +1,8 @@
 theory Rust_Source_Integer_BigInt_Setup
-  imports Rust_Base_Setup "HOL-Library.Code_Target_Int"
+  imports Rust_Common_Setup
 begin
 
-text \<open>
-  Distinct BigInt-backed types for HOL int and integer. Natural numbers
-  retain the representation chosen by the importing theory.
-\<close>
-
-code_identifier
-  code_module Int \<rightharpoonup> (Rust) Arith
-| code_module Code_Target_Int \<rightharpoonup> (Rust) Arith
+(* Keep int and integer distinct. The importing theory selects the nat representation. *)
 
 code_printing code_module Rust_Source_BigInt \<rightharpoonup> (Rust) \<open>
 use num_bigint::BigInt;
@@ -144,11 +137,16 @@ code_printing
 | constant "Bit_Operations.xor :: integer \<Rightarrow> integer \<Rightarrow> integer" \<rightharpoonup> (Rust) infixl 6 "^"
 | constant "Bit_Operations.not :: integer \<Rightarrow> integer" \<rightharpoonup> (Rust) "'! _"
 
-(* The wildcard export also requests this helper directly, including inputs
-   that are not numeral literals. Compute through the signed target type. *)
-lemma source_bigint_sub_code [code]:
-  "Code_Numeral.sub m n = integer_of_num m - integer_of_num n"
-  unfolding integer_of_num_def
-  by (rule integer_eqI; simp only: Code_Numeral.sub.rep_eq minus_integer.rep_eq int_of_integer_numeral)
+setup \<open>
+  Rust_Mapping.declare (Code_Symbol.Module "Rust_Source_BigInt")
+    (Rust_Mapping.Requires [Rust_Mapping.BigInt])
+  #> fold (fn c => Rust_Mapping.declare (Code_Symbol.Constant c)
+    (Rust_Mapping.Value_Pattern [Rust_Mapping.BigInt]))
+    [\<^const_name>\<open>Code_Numeral.Pos\<close>, \<^const_name>\<open>Code_Numeral.Neg\<close>]
+  #> fold (fn (k, name) => Rust_Mapping.declare (Code_Symbol.Type_Constructor k)
+    (Rust_Mapping.Carrier (Rust_Mapping.path ("crate::Rust_Source_BigInt::" ^ name))))
+    [(\<^type_name>\<open>int\<close>, "Int"), (\<^type_name>\<open>integer\<close>, "Integer")]
+  #> Rust_Mapping.zero_pattern \<^type_name>\<open>integer\<close>
+\<close>
 
 end

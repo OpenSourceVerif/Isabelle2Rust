@@ -270,6 +270,10 @@ definition fact2 :: "nat \<Rightarrow> nat"
 
 
 
+(* The general equation also gives f1 0 = f1 1. With abstract naturals
+   the redundant zero pattern is not a constructor pattern. *)
+declare f1.simps(2)[code]
+
 export_code
   add prede sub time fact exp A fib sep0 sep f1 fib2 first second gt0 addcase sep0case
   sep2 fib1_case len2 even odd nest check3 fact_help fact2

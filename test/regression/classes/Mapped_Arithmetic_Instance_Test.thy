@@ -1,12 +1,11 @@
 theory Mapped_Arithmetic_Instance_Test
-  imports Rust_BigInt_Setup
+  imports Rust_BigUint_Setup
 begin
 
 text \<open>
   Native zero, addition, and multiplication must remain available as dictionary
-  methods after code_printing removes their specialized function nodes. These
-  operations agree across the existing BigInt representations of integer, int,
-  and nat. No subtraction instance or numeric representation is changed here.
+  methods after code_printing removes their specialized function nodes. Each
+  of integer, int and nat must have its own dictionary.
 \<close>
 
 definition arithmetic_result ::

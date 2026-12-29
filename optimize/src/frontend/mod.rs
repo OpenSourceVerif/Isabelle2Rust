@@ -1,4 +1,5 @@
 mod format;
+pub(crate) use format::Mode as FormatMode;
 mod normalization;
 mod package;
 mod parse;

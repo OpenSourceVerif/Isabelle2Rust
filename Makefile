@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := open
 
-.PHONY: open open_test build build_silent _build _build_silent code gen opt test \
-        hol-gcd hol-stress loc kloc rq1-timings \
+.PHONY: open open_test build build_silent _build _build_silent code gen opt test mapping-tests \
+        hol-gcd hol-stress test-core loc kloc rq1-timings \
         rq3-clippy rq3-sbpf rq3-x64 \
         macro_sbpf micro_sbpf micro_sbpf_gen \
         x64 x64-rust-export x64-gen x64-test \
@@ -15,15 +15,13 @@ TEST_SESSION    := Rust
 TEST_ROOT_DIR   := test-root
 TEST_ROOT_FILE  := $(TEST_ROOT_DIR)/ROOT
 TEST_TIMEOUT    ?= 300
-# Each isolated test session loads only the AFP sessions its theory imports.
-TEST_EXTRA_SESSIONS ?= Word_Lib $(AFP_TEST_SESSIONS)
-AFP_TEST_SESSIONS = \
-  $(if $(filter ADS_List_Equations_Test,$(TEST_THEORY)),ADS_Functor) \
-  $(if $(filter AFP_Integer_%,$(TEST_THEORY)),Affine_Arithmetic) \
-  $(if $(filter AFP_Field_Modulus_Test,$(TEST_THEORY)),Berlekamp_Zassenhaus) \
-  $(if $(filter MFOTL_String_Equations_Test,$(TEST_THEORY)),MFOTL_Checker) \
-  $(if $(filter PAC_Character_Equations_Test PAC_Literal_Equations_Test,$(TEST_THEORY)),PAC_Checker) \
-  $(if $(filter AFP_Divmod_%,$(TEST_THEORY)),Polynomial_Interpolation)
+# Build and check targets share the configuration beside the source theory.
+test-dir := $(or $(TEST_DIR),$(DIR))
+ifneq ($(test-dir),)
+include $(wildcard $(test-dir)/tests.mk)
+endif
+TEST_PARENT ?= $(or $(PARENT.$(TEST_THEORY)),Main)
+TEST_EXTRA_SESSIONS ?= $(if $(filter test/sbpf/% test/x64/%,$(test-dir)),Word_Lib)
 HOL_DIR         ?= test/HOL_Codegenerator
 HOL_GCD_THEORY ?= Code_Test_Rust
 HOL_STRESS_SESSION ?= Rust-HOL-Codegenerator_Test
@@ -56,11 +54,48 @@ ISABELLE_TEST_VERBOSE  := "$(ISABELLE)" build -v -e -d $(TEST_ROOT_DIR) $(TEST_S
 ISABELLE_TEST_SILENT   := "$(ISABELLE)" build -e -d $(TEST_ROOT_DIR) $(TEST_SESSION)
 
 export ISABELLE_CARGO
+# Set to 1 for Stage-1-only HOL stress and differential validation.
+STAGE1_ONLY ?= 0
+export STAGE1_ONLY
 unexport RUSTC_BOOTSTRAP
 
-WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SESSION) in ".." = Main +' '  description "$(TEST_THEORY) test session"' '  options [timeout = $(TEST_TIMEOUT)]' '  sessions' '    "HOL-Library"' $(foreach session,$(TEST_EXTRA_SESSIONS),'    "$(session)"') '  directories' '    "translate"' '    "$(TEST_DIR)"' '  theories [document = false]' '    "translate/Rust_Base_Setup"' '    "translate/Rust_Integer_BigInt_Layer"' '    "translate/Rust_BigInt_Setup"' '    "translate/Rust_Source_BigInt_Setup"' '    "translate/Rust_Dashu_Setup"' '    "translate/Rust_Checked128_Setup"' '    "translate/Rust_BigInt_WordU128_Setup"' '    "translate/Rust_Checked128_WordU128_Setup"' '    "$(TEST_DIR)/$(TEST_THEORY)"' '  export_files (in "$(TEST_DIR)/stage1/$(TEST_THEORY)") [2]' '    "*:**.rs"' '    "*:**.toml"' '    "*:**.ocaml"'; } > $(TEST_ROOT_FILE)
+# Imported theories may also write export1. Extract only the requested theory.
+WRITE_TEST_ROOT = mkdir -p $(TEST_ROOT_DIR); { printf '%s\n' 'session $(TEST_SESSION) in ".." = "$(TEST_PARENT)" +' '  description "$(TEST_THEORY) test session"' '  options [timeout = $(TEST_TIMEOUT)]' '  sessions' '    "HOL-Library"' $(foreach session,$(TEST_EXTRA_SESSIONS),'    "$(session)"') '  directories' '    "translate"' '    "$(TEST_DIR)"' '  theories [document = false]' '    "translate/Rust_Base_Setup"' '    "$(TEST_DIR)/$(TEST_THEORY)"' '  export_files (in "$(TEST_DIR)/stage1/$(TEST_THEORY)") [2]' '    "$(TEST_SESSION).$(TEST_THEORY):**.rs"' '    "$(TEST_SESSION).$(TEST_THEORY):**.toml"' '    "$(TEST_SESSION).$(TEST_THEORY):**.ocaml"'; } > $(TEST_ROOT_FILE)
 
 #### Code generation ####
+
+# Each directory declares its own theories, named exports and runtime fragments.
+ifeq ($(strip $(DIR)),)
+mapping-configs := $(wildcard test/*/tests.mk test/*/*/tests.mk)
+mapping-tests:
+	@test -n "$(mapping-configs)" || { echo "No mapping test configurations found"; exit 1; }
+	+@set -e; for config in $(mapping-configs); do \
+	  $(MAKE) mapping-tests DIR="$$(dirname "$$config")"; \
+	done
+else
+mapping-checks := $(addprefix check-,$(MAPPING_TESTS))
+.PHONY: $(mapping-checks)
+mapping-tests: $(mapping-checks)
+	@test -n "$(mapping-checks)" || { echo "No mapping tests in $(DIR)"; exit 1; }
+	@$(CHECK_MAPPING_OUTPUT)
+
+# Assemble fragments in declaration order so they can share helper functions.
+define check-export
+	crate="$(DIR)/stage1/$*/$(1)"; \
+	$(if $(RUNTIME.$*.$(1)),mkdir -p "$$crate/tests"; \
+	  awk '1' $(addprefix $(DIR)/,$(RUNTIME.$*.$(1))) > "$$crate/tests/runtime.rs";) \
+	env -u MAKEFLAGS $(CARGO) test --quiet --locked --manifest-path "$$crate/Cargo.toml";
+endef
+
+exports = $(or $(EXPORTS.$*),export1)
+$(mapping-checks): check-%:
+	+@$(MAKE) gen DIR="$(DIR)" Name="$*"
+	@set -e; set -- "$(DIR)/stage1/$*"/*/Cargo.toml; \
+	if [ "$$#" -ne "$(words $(exports))" ]; then \
+	  echo "$* expected $(exports), found $$# crates"; exit 1; \
+	fi; \
+	$(foreach crate,$(exports),$(call check-export,$(crate)))
+endif
 
 # `-R` uses a generated requirements heap; let jEdit build or refresh it.
 open:
@@ -217,7 +252,7 @@ opt: $(OA_MANIFEST)
 	    local export_name=$$(basename "$$s1"); \
 	    local s2="$$s2_root/$$export_name"; \
 	    echo ">>> [opt] optimizing Rust export: $$export_name"; \
-	    $(RUN_WITH_STACK) env -u RUSTC_BOOTSTRAP $(CARGO) run -q --manifest-path "$(OPTIMIZE_DIR)/Cargo.toml" --bin cargo-opt -- \
+	    $(RUN_WITH_STACK) env -u RUSTC_BOOTSTRAP $(CARGO) run -q --release --locked --manifest-path "$(OPTIMIZE_DIR)/Cargo.toml" --bin cargo-opt -- \
 	        "$$s1" --hol-values --out-dir "$$s2" || return 1; \
 	    CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$s2/Cargo.toml" \
 	      "$(ISABELLE_EXPORTED_LOCK)" || return 1; \
@@ -298,7 +333,7 @@ test: $(OA_MANIFEST)
 	    env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked \
 	      --manifest-path "$$manifest" || return 1; \
 	    echo ">>> [test] optimizing Rust export: $$export_name"; \
-	    $(RUN_WITH_STACK) env -u RUSTC_BOOTSTRAP $(CARGO) run -q --manifest-path "$(OPTIMIZE_DIR)/Cargo.toml" --bin cargo-opt -- \
+	    $(RUN_WITH_STACK) env -u RUSTC_BOOTSTRAP $(CARGO) run -q --release --locked --manifest-path "$(OPTIMIZE_DIR)/Cargo.toml" --bin cargo-opt -- \
 	        "$$s1" --hol-values --out-dir "$$s2" || return 1; \
 	    CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$s2/Cargo.toml" \
 	      "$(ISABELLE_EXPORTED_LOCK)" || return 1; \
@@ -366,6 +401,13 @@ test: $(OA_MANIFEST)
 	  exit 1; \
 	fi
 
+# Exercise the checked-in profiles, including both complete HOL exports.
+test-core:
+	$(MAKE) test DIR=test/unit
+	$(MAKE) test DIR=test/fpp
+	$(MAKE) test DIR="$(HOL_DIR)"
+	$(MAKE) hol-stress STAGE1_ONLY=0
+
 hol-gcd:
 	@echo ">>> Building HOL gcd smoke test ($(HOL_GCD_THEORY))..."
 	$(MAKE) build TEST_DIR=$(HOL_DIR) TEST_THEORY=$(HOL_GCD_THEORY)
@@ -387,26 +429,21 @@ hol-gcd:
 	CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$CARGO_TOML" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
 	env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) run --locked --manifest-path "$$CARGO_TOML"
 
-# Both stress theories use `export_code _ in Rust`.  The session exports the
-# generated crates into persistent stage1 directories, after which this target
-# compiles both stages with Cargo.  A clean build is required because an
-# up-to-date session would otherwise bypass both wildcard exports.
+# Both HOL representations have a single wildcard export.
 hol-stress:
-	@echo ">>> Building HOL stress export ($(HOL_STRESS_SESSION))..."
-	rm -rf $(HOL_DIR)/stage1/Generate $(HOL_DIR)/stage1/Generate_Binary_Nat
+	@echo ">>> Building HOL stress exports ($(HOL_STRESS_SESSION))..."
+	rm -rf "$(HOL_DIR)/stage1/Generate" "$(HOL_DIR)/stage1/Generate_Binary_Nat"
 	"$(ISABELLE)" build -c -v -e -d . $(HOL_STRESS_SESSION)
-	@for THEORY in Generate Generate_Binary_Nat; do \
-	  ROOT="$(HOL_DIR)/stage1/$$THEORY"; \
-	  MANIFEST=$$(find "$$ROOT" -mindepth 2 -maxdepth 2 -type f -name Cargo.toml -print | sort -V | tail -n 1); \
-	  if [ -z "$$MANIFEST" ]; then \
-	    echo "ERROR: no exported Cargo.toml under $$ROOT"; \
-	    exit 1; \
-	  fi; \
-	  CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$MANIFEST" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
-	  echo ">>> Cargo-checking HOL stress export: $$THEORY"; \
-	  env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked --manifest-path "$$MANIFEST" || exit 1; \
-	  $(MAKE) -s opt DIR="$(HOL_DIR)" Name="$$THEORY" || exit 1; \
+	@for theory in Generate Generate_Binary_Nat; do \
+	  manifest="$(HOL_DIR)/stage1/$$theory/export1/Cargo.toml"; \
+	  test -f "$$manifest" || { echo "ERROR: missing $$manifest"; exit 1; }; \
+	  CARGO="$(CARGO)" python3 "$(CARGO_LOCK_HELPER)" "$$manifest" "$(ISABELLE_EXPORTED_LOCK)" || exit 1; \
+	  env -u RUSTC_BOOTSTRAP RUSTFLAGS="-Awarnings" $(CARGO) build --locked --manifest-path "$$manifest" || exit 1; \
 	done
+ifneq ($(STAGE1_ONLY),1)
+	$(MAKE) -s opt DIR="$(HOL_DIR)" Name=Generate
+	$(MAKE) -s opt DIR="$(HOL_DIR)" Name=Generate_Binary_Nat
+endif
 
 #### Evaluation ####
 
@@ -470,10 +507,10 @@ X64_ISABELLE_JAVA_HEAP ?= 768
 X64_OCAML_PACKAGES  ?= yojson
 X64_JANSSON_LIBS    ?= $(shell pkg-config --libs jansson 2>/dev/null || echo -ljansson)
 
-# Generate or reuse both Rust stages and compile their untouched exports before
+# Generate or reuse the requested Rust stages and compile their untouched exports before
 # any correctness harness is allowed to run.
 x64-rust-export:
-	@PYTHONDONTWRITEBYTECODE=1 CARGO="$(CARGO)" REBUILD="$(REBUILD)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" X64_ISABELLE_THREADS="$(X64_ISABELLE_THREADS)" X64_ISABELLE_TIMEOUT="$(X64_ISABELLE_TIMEOUT)" X64_ISABELLE_MAX_HEAP="$(X64_ISABELLE_MAX_HEAP)" X64_ISABELLE_JAVA_HEAP="$(X64_ISABELLE_JAVA_HEAP)" python3 $(X64_RUST_EXPORT) stage2
+	@PYTHONDONTWRITEBYTECODE=1 CARGO="$(CARGO)" REBUILD="$(REBUILD)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" X64_ISABELLE_THREADS="$(X64_ISABELLE_THREADS)" X64_ISABELLE_TIMEOUT="$(X64_ISABELLE_TIMEOUT)" X64_ISABELLE_MAX_HEAP="$(X64_ISABELLE_MAX_HEAP)" X64_ISABELLE_JAVA_HEAP="$(X64_ISABELLE_JAVA_HEAP)" python3 $(X64_RUST_EXPORT) $(if $(filter 1,$(STAGE1_ONLY)),,stage2)
 
 # Stage 1 compiles the raw Rust exports, then uses the Rust encoder to prepare
 # the machine-code inputs consumed by the stepper validation.
@@ -534,9 +571,12 @@ help:
 	@echo "  opt DIR=<dir> [Name=<thy>]        Optimize and compile existing Stage 1"
 	@echo "  test DIR=<dir> [Name=<thy>]       Run the complete Stage-1/Stage-2 pipeline"
 	@echo "  hol-gcd                           Run the HOL gcd smoke test"
+	@echo "  test-core                         Build both stages for Unit, FPP and HOL (including wildcards)"
 	@echo "  hol-stress                        Run the broad HOL code-generator export"
 	@echo ""
 	@echo "Validation:"
+	@echo "  mapping-tests [DIR=<dir>]         Compile mapping profiles and run their Rust tests"
+	@echo "  STAGE1_ONLY=1                     Skip Stage 2 for hol-stress, SBPF and x64"
 	@echo "  macro_sbpf [REBUILD=1]            Run program-level SBPF validation"
 	@echo "  micro_sbpf [REBUILD=1]            Run instruction-level SBPF validation"
 	@echo "  micro_sbpf_gen [X=10000]          Generate SBPF instruction test data"

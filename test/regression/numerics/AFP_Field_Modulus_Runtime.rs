@@ -3,6 +3,7 @@
 // small finite fields. Large constructed dividends detect narrowing. Domain
 // failures must abort without evaluating the logical self-reference fallback.
 use isabelle_exported::AFPField as code;
+use isabelle_exported::Rust_Numbers::Int;
 use num_bigint::BigInt;
 
 #[test]
@@ -24,12 +25,12 @@ fn finite_field_callers_use_the_real_modulus_operation() {
     for p in [2u32, 3, 5, 7, 11, 17] {
         for x in 0u32..p {
             for y in 0u32..p {
-                assert_eq!(code::afp_field_product(p.into(), x.into(), y.into()),
+                assert_eq!(code::afp_field_product(Int(p.into()), Int(x.into()), Int(y.into())).0,
                            BigInt::from((x * y) % p));
             }
             let mut expected = 1u32;
             for n in 0u32..=32 {
-                assert_eq!(code::afp_field_power(p.into(), x.into(), n.into()),
+                assert_eq!(code::afp_field_power(Int(p.into()), Int(x.into()), n.into()).0,
                            BigInt::from(expected));
                 expected = (expected * x) % p;
             }

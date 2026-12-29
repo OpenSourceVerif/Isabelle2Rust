@@ -9,6 +9,7 @@ use isabelle_exported::Rust_Word::{self, Bit0, Num1, RustWord, WordWidth};
 use isabelle_exported::X64_encode::{
     Addrmode, Instruction, Ireg, List, Option as HolOption, Testcond, x64_encode,
 };
+use isabelle_exported::Rust_Numbers::Int;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive as _;
 use std::env;
@@ -26,6 +27,7 @@ type W64 = Bit0<W32>;
 
 fn word<W: WordWidth>(text: &str) -> Result<RustWord<W>, String> {
     text.parse::<BigInt>()
+        .map(Int)
         .map(RustWord::from_bigint)
         .map_err(|error| format!("invalid integer {text:?}: {error}"))
 }
@@ -200,7 +202,7 @@ fn bytes(mut list: List<RustWord<W8>>) -> Vec<u8> {
             List::Nil => return result,
             List::Cons(value, tail) => {
                 result.push(
-                    Rust_Word::to_bigint(value)
+                    Rust_Word::to_bigint(value).0
                         .to_u8()
                         .expect("exported word8 must fit u8"),
                 );

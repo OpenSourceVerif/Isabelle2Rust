@@ -1,3 +1,6 @@
+use num_bigint::BigInt;
+type Operand = BigInt;
+
 // Append to the shared runtime test only for integer-capable exports.
 #[test]
 fn signed_comparisons_use_integer_order() {

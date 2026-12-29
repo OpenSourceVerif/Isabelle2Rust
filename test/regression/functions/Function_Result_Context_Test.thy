@@ -60,7 +60,13 @@ lemma context_observations:
   by (simp_all add: context_conditional_def context_binding_def context_delayed_def
       context_trait_def context_factory_bool_def)
 
-export_code context_conditional context_case context_binding context_delayed
+(* Keep the ContextFactory dictionary so the exported trait boundary is exercised. *)
+definition export_factory :: "'a::context_factory \<Rightarrow> result_callback set"
+  where "export_factory x = context_factory x"
+definition export_bool_factory :: "bool \<Rightarrow> result_callback set"
+  where "export_bool_factory b = export_factory b"
+
+export_code export_bool_factory context_conditional context_case context_binding context_delayed
   context_equations context_staged context_factory context_trait
   in Rust module_name FunctionResultContext
 

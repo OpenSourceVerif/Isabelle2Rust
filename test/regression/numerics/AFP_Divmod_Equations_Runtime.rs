@@ -4,9 +4,15 @@
 // case analysis. Direct calls outside the helper's specified domain must abort.
 use isabelle_exported::AFPDivmod as code;
 use num_bigint::BigInt;
+use isabelle_exported::Rust_Numbers::Int;
+
+fn signed_divmod(a: BigInt, b: BigInt) -> (BigInt, BigInt) {
+    let (Int(q), Int(r)) = code::afp_signed_divmod(Int(a), Int(b));
+    (q, r)
+}
 
 fn check_signed(a: BigInt, b: BigInt) {
-    let (q, r) = code::afp_signed_divmod(a.clone(), b.clone());
+    let (q, r) = signed_divmod(a.clone(), b.clone());
     if b == BigInt::from(0) {
         assert_eq!((q, r), (BigInt::from(0), a));
     } else {
@@ -42,14 +48,16 @@ fn guarded_and_natural_division_keep_zero_and_large_values() {
             let expected = if b == 0 { (0, a) } else { (a / b, a % b) };
             let expected = (BigInt::from(expected.0), BigInt::from(expected.1));
             assert_eq!(code::afp_guarded_divmod(a.into(), b.into()), expected);
-            assert_eq!(code::afp_natural_divmod(a.into(), b.into()), expected);
+            let (q, r) = code::afp_natural_divmod(a.into(), b.into());
+            assert_eq!((BigInt::from(q), BigInt::from(r)), expected);
         }
     }
     let large: BigInt = (BigInt::from(1) << 260u32) + 123;
     for divisor in [BigInt::from(0), BigInt::from(1), BigInt::from(2), large.clone()] {
-        let signed = code::afp_signed_divmod(large.clone(), divisor.clone());
+        let signed = signed_divmod(large.clone(), divisor.clone());
         assert_eq!(code::afp_guarded_divmod(large.clone(), divisor.clone()), signed);
-        assert_eq!(code::afp_natural_divmod(large.clone(), divisor), signed);
+        let (q, r) = code::afp_natural_divmod(large.to_biguint().unwrap(), divisor.to_biguint().unwrap());
+        assert_eq!((BigInt::from(q), BigInt::from(r)), signed);
     }
 }
 

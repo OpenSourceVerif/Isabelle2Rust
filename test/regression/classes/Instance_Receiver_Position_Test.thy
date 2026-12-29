@@ -58,7 +58,17 @@ lemma option_seed_value:
   "option_seed = (Some EmptyOption, False)"
   by (simp add: option_seed_def nested_seed_option_def)
 
-export_code nested_seed product_seed option_seed bool_seed
+(* Keep the instance dictionaries used by the Rust trait assertions reachable. *)
+definition export_seed :: "'a::nested_seed Option.option \<times> bool" where
+  "export_seed = nested_seed"
+definition export_seed_instances where
+  "export_seed_instances =
+    ((export_seed :: (bool, bool) ProductCase.prod Option.option \<times> bool),
+     (export_seed :: bool OptionCase.option Option.option \<times> bool),
+     (export_seed :: bool Option.option \<times> bool))"
+
+export_code export_seed_instances
+  nested_seed product_seed option_seed bool_seed
   in Rust module_name InstanceReceiverPosition
 
 end

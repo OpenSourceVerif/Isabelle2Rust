@@ -16,14 +16,14 @@ fn finish(
     parsed: usize,
     raw: usize,
     format: bool,
-    preserve_api: bool,
+    mode: FormatMode,
 ) -> Result<Output, String> {
     let mut source = String::new();
     for piece in pieces {
         match piece {
             Piece::Printed(text) if format => {
-                let formatted = format::format_printed(&text, preserve_api)
-                    .map_err(|e| format!("{module}: {e}"))?;
+                let formatted =
+                    format::format_printed(&text, mode).map_err(|e| format!("{module}: {e}"))?;
                 if !source.is_empty() && !source.ends_with('\n') {
                     source.push('\n');
                 }
@@ -46,7 +46,7 @@ pub(crate) fn render(
     mut report: serde_json::Value,
     check: bool,
     format: bool,
-    preserve_api: bool,
+    mode: FormatMode,
 ) -> Result<ResultPackage, String> {
     let mut modules: Vec<_> = mods.into_iter().map(|(_, m)| Some(m)).collect();
     let mut files = Vec::new();
@@ -105,7 +105,7 @@ pub(crate) fn render(
             }
             flush(&mut pieces, &mut printed);
             coverage.push(serde_json::json!({"module":m,"parsed_fragments":parsed,"original_fragments":raw,"original_items":original}));
-            let job = move || finish(pieces, m, parsed, raw, format, preserve_api);
+            let job = move || finish(pieces, m, parsed, raw, format, mode);
             if !format {
                 files.push(job()?);
                 continue;

@@ -162,13 +162,27 @@ fn group_arithmetic(mut text: String) -> String {
     }
     text
 }
-pub(super) fn format_printed(text: &str, preserve_api: bool) -> Result<String, String> {
-    let text = if preserve_api {
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    Default,
+    PreserveApi,
+    HolValues,
+}
+
+pub(super) fn format_printed(text: &str, mode: Mode) -> Result<String, String> {
+    let text = if matches!(mode, Mode::PreserveApi) {
         text.to_owned()
     } else {
         group_arithmetic(remove_tuple_parens(text)?)
     };
     let input = wrap(&text)?;
+    let mut config = String::from(
+        "skip_children=true,reorder_modules=false,reorder_imports=false,newline_style=Unix",
+    );
+    // Bound rustfmt's search on nested HOL calls. Preserve bootstrap output.
+    if matches!(mode, Mode::HolValues) {
+        config.push_str(",fn_call_width=1");
+    }
     let mut child = Command::new("rustfmt")
         .env("RUSTUP_TOOLCHAIN", "1.94.0")
         .args([
@@ -179,7 +193,7 @@ pub(super) fn format_printed(text: &str, preserve_api: bool) -> Result<String, S
             "--config-path",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "--config",
-            "skip_children=true,reorder_modules=false,reorder_imports=false,newline_style=Unix",
+            &config,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -213,6 +227,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hol_call_layout_is_local_to_hol_exports() {
+        let source = "fn f() { outer(first(), second()); }";
+        let default = format_printed(source, Mode::Default).unwrap();
+        assert_eq!(default, format_printed(source, Mode::PreserveApi).unwrap());
+        assert!(default.contains("outer(first(), second())"));
+        let hol = format_printed(source, Mode::HolValues).unwrap();
+        assert!(hol.contains("outer(\n"));
+        syn::parse_file(&hol).unwrap();
+    }
+
+    #[test]
     fn deep_calls_keep_literal_bytes_and_stable_layout() {
         let literal = r##"br#"a, { x; }; )"#"##;
         let source = format!(
@@ -227,7 +252,7 @@ mod tests {
             wrapped.parse::<TokenStream>().unwrap().to_string(),
             source.parse::<TokenStream>().unwrap().to_string()
         );
-        let formatted = format_printed(&source, false).unwrap();
+        let formatted = format_printed(&source, Mode::Default).unwrap();
         assert!(formatted.contains(literal));
         assert!(formatted.contains("b'{'"));
         assert!(formatted.lines().all(|line| line.len() < 240));

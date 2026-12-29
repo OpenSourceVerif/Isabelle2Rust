@@ -54,7 +54,14 @@ definition make_callback_fun :: "bool \<Rightarrow> ('a \<Rightarrow> 'b) \<Righ
 instance ..
 end
 
-export_code nested_codec function_codec unit_codec make_callback nested_factory_fun_inst.make_callback_fun
+(* Keep the instance dictionaries used by the Rust trait assertions reachable. *)
+definition export_factory :: "'a::nested_factory \<Rightarrow> (bool \<Rightarrow> 'a) option" where
+  "export_factory x = make_callback True x"
+definition export_function_factory where
+  "export_function_factory (f :: bool \<Rightarrow> bool) = export_factory f"
+
+export_code export_function_factory
+  nested_codec function_codec unit_codec make_callback nested_factory_fun_inst.make_callback_fun
   in Rust module_name NestedMethodResult
 
 end

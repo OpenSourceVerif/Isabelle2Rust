@@ -1,5 +1,5 @@
 theory AFP_Field_Modulus_Test
-  imports Rust_BigInt_Setup Rust_Finite_Field_Integer_Setup
+  imports Rust_BigUint_Setup Rust_Finite_Field_Integer_Setup
 begin
 
 text \<open>

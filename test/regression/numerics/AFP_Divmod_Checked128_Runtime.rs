@@ -3,6 +3,12 @@
 // In particular MIN / 1 and natural MAX / 1 have representable results; neither
 // may overflow by taking abs MIN or converting natural MAX into signed i128.
 use isabelle_exported::AFPDivmod as code;
+use isabelle_exported::Rust_Numbers::Int;
+
+fn signed_divmod(a: i128, b: i128) -> (i128, i128) {
+    let (Int(q), Int(r)) = code::afp_signed_divmod(Int(a), Int(b));
+    (q, r)
+}
 
 #[test]
 fn signed_small_values_match_floor_division() {
@@ -12,7 +18,7 @@ fn signed_small_values_match_floor_division() {
                 let q = ((a as f64) / (b as f64)).floor() as i128;
                 (q, a - q * b)
             };
-            assert_eq!(code::afp_signed_divmod(a, b), expected);
+            assert_eq!(signed_divmod(a, b), expected);
         }
     }
 }
@@ -28,9 +34,9 @@ fn full_signed_boundaries_preserve_representable_results() {
         (-1, i128::MIN, (0, -1)),
         (i128::MAX, -1, (-i128::MAX, 0)),
     ] {
-        assert_eq!(code::afp_signed_divmod(a, b), expected);
+        assert_eq!(signed_divmod(a, b), expected);
     }
-    assert!(std::panic::catch_unwind(|| code::afp_signed_divmod(i128::MIN, -1)).is_err());
+    assert!(std::panic::catch_unwind(|| signed_divmod(i128::MIN, -1)).is_err());
 }
 
 #[test]

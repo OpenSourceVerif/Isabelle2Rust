@@ -111,7 +111,14 @@ in
 end
 \<close>
 
-export_code unused_witness probe_tag probe_values
+(* Retain the dictionaries required by the Rust trait assertions. *)
+definition export_tag :: "'a::carrier_probe \<Rightarrow> bool" where
+  "export_tag x = probe_tag True x"
+definition export_tag_instances :: "bool carrier \<Rightarrow> bool \<Rightarrow> bool" where
+  "export_tag_instances x y = (export_tag x \<and> export_tag y)"
+
+export_code export_tag_instances
+  unused_witness probe_tag probe_values
   carrier_probe_bool_inst.probe_tag_bool
   carrier_probe_carrier_inst.probe_tag_carrier
   in Rust module_name SharedInstanceTypes
