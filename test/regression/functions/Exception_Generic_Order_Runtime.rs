@@ -1,4 +1,3 @@
-// Copy to export1/tests/exception_generics.rs after generating the theory.
 // A code-aborting constant must remain a panic at the point of application.
 // In particular, eta expansion must not evaluate it when constructing a
 // function value, and the declaration-order repair must not affect safe arms.
@@ -10,9 +9,10 @@ fn expect_missing<T>(f: impl FnOnce() -> T) {
         Ok(_) => panic!("code-aborting constant unexpectedly returned"),
         Err(payload) => payload,
     };
-    let message = payload.downcast_ref::<String>().map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied());
-    assert_eq!(message, Some("Exception_Generic_Order_Test.missing_result"));
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("expected an owned panic message");
+    assert_eq!(message, "Exception_Generic_Order_Test.missing_result");
 }
 
 #[test]

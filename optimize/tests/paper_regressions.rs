@@ -309,6 +309,34 @@ for (p, expected) in [(std::panic::catch_unwind(||abort(&s)), "local"),(std::pan
 }
 
 #[test]
+fn fixed_panic_keeps_its_string_and_allows_borrowing_through_the_caller() {
+    let src = r#"
+#[derive(Clone)]
+pub enum Tree { Leaf, Node(Box<Tree>) }
+pub fn missing(x: Tree) -> bool {
+    ::std::panic::panic_any(::std::string::String::from("Test.missing"))
+}
+pub fn check(fail: bool, x: Tree) -> bool {
+    if fail { missing(x.clone()) } else { true }
+}
+"#;
+    let out = optimize(input(src), closed()).unwrap().files.remove(0);
+    assert_eq!((out.parsed, out.raw), (3, 0), "{}", out.source);
+    assert!(!out.source.contains(".clone()"), "{}", out.source);
+    run(
+        "fixed_panic",
+        &out.source,
+        r#"
+        std::panic::set_hook(Box::new(|_| {}));
+        let x = Tree::Node(Box::new(Tree::Leaf));
+        assert!(check(false, &x));
+        let payload = std::panic::catch_unwind(|| check(true, &x)).unwrap_err();
+        assert_eq!(payload.downcast_ref::<String>().unwrap(), "Test.missing");
+        "#,
+    );
+}
+
+#[test]
 fn same_module_factory_and_formatted_abort_are_editable() {
     let src = r#"
 pub enum L<A,B>{Left(A),Right(B)}

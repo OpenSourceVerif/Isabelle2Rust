@@ -602,7 +602,10 @@ fun literal s =
             else "\\u{" ^ Int.fmt StringCvt.HEX (Char.ord c) ^ "}"
   in "\"" ^ String.translate esc s ^ "\"" end
 
-fun panic_message s = str ("panic!(\"{}\", " ^ literal s ^ ")")
+(* Fixed diagnostics carry an owned String, just like a formatted panic.
+   Use an ordinary call so RustLight can read the entire exception stub. *)
+fun panic_message s =
+  str ("::std::panic::panic_any(::std::string::String::from(" ^ literal s ^ "))")
 
 fun serialize dependencies_override ctxt {module_name, reserved_syms, identifiers, includes,
     class_syntax, tyco_syntax, const_syntax} program exports =
