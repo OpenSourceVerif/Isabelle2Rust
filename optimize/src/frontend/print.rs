@@ -64,9 +64,10 @@ pub(crate) fn render(
             let mut parsed = 0;
             let mut raw = 0;
             let mut original = Vec::new();
+            let macros = parts.iter().filter(|p| matches!(p, Part::ParsedMacro(_))).count();
             for p in parts {
                 match p {
-                    Part::Original(text) => {
+                    Part::Original(text) | Part::ParsedMacro(text) => {
                         flush(&mut pieces, &mut printed);
                         original.push(
                             text.trim_start()
@@ -104,7 +105,7 @@ pub(crate) fn render(
                 }
             }
             flush(&mut pieces, &mut printed);
-            coverage.push(serde_json::json!({"module":m,"parsed_fragments":parsed,"original_fragments":raw,"original_items":original}));
+            coverage.push(serde_json::json!({"module":m,"parsed_fragments":parsed,"original_fragments":raw,"original_items":original,"parsed_macro_fragments":macros}));
             let job = move || finish(pieces, m, parsed, raw, format, mode);
             if !format {
                 files.push(job()?);

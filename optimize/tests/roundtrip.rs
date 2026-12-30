@@ -492,3 +492,17 @@ fn hol_char_lists_preserve_all_eight_bits_and_the_list_type() {
     assert_eq!(text.matches("crate::i2r_chars(b\"").count(), 16, "{text}");
     compare_options("chars", &source, &main, 0, options);
 }
+
+#[test]
+fn macro_items_are_recognized_but_expansion_is_not_an_optimization_target() {
+    let text = "macro_rules! make { ($x:ident) => { fn $x() {} }; }\nmake!(run);";
+    let result = roundtrip(input(text)).unwrap();
+    assert_eq!(result.files[0].source.trim_end(), text);
+    assert_eq!(result.report["files"][0]["parsed_macro_fragments"], 2);
+    let nested = "mod inner { macro_rules! make { () => {} } }";
+    let result = roundtrip(input(nested)).unwrap();
+    assert_eq!(result.files[0].source.trim_end(), nested);
+    assert_eq!(result.report["files"][0]["parsed_macro_fragments"], 1);
+    let invalid = roundtrip(input("macro_rules! bad { () -> {} }")).unwrap();
+    assert_eq!(invalid.report["files"][0]["parsed_macro_fragments"], 0);
+}

@@ -89,7 +89,9 @@ symbols!(FnDecl {FnDecl(_,_,sig,body)=>[sig,body]});
 symbols!(FnSig {FnSig(n,gs,args,ret,ws)=>[n,gs,args,ret,ws]});
 symbols!(Fields {FUnit=>[],FTuple(fs)=>[fs],FNamed(fs)=>[fs]});
 symbols!(UseTree {UName(n)=>[n],URename(a,b)=>[a,b],UGlob=>[],UPath(n,u)=>[n,u],UGroup(us)=>[us]});
+// Macro names and token trees store spelling bytes, never symbol IDs.
 symbols!(Item {
+    IMacro(_)=>[],
     IFn(f)=>[f], IStruct(_,_,n,gs,ws,fs)=>[n,gs,ws,fs], IEnum(_,_,n,gs,ws,vs)=>[n,gs,ws,vs],
     ITrait(_,_,p,gs,bs,ws,fs)=>[p,gs,bs,ws,fs], IImpl(_,gs,p,t,ws,fs)=>[gs,p,t,ws,fs],
     IAlias(_,n,gs,ws,t)=>[n,gs,ws,t], IConst(_,n,t,e)=>[n,t,e], IUse(_,u)=>[u],

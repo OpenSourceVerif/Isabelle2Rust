@@ -59,7 +59,7 @@ fn optimize_package(
     // imports. It cannot participate in R-Call.
     for (module, parts) in &layout {
         for part in parts {
-            if let Part::Original(text) = part {
+            if let Part::Original(text) | Part::ParsedMacro(text) = part {
                 index.protect_original(module, text, &s);
             }
         }
@@ -68,7 +68,9 @@ fn optimize_package(
     if options.analysis_only {
         report["files"]=layout.iter().map(|(name,parts)|{
             let parsed=parts.iter().filter(|p|matches!(p,Part::Parsed(_))).count();
-            serde_json::json!({"module":name,"parsed_fragments":parsed,"original_fragments":parts.len()-parsed})
+            let macros = parts.iter().filter(|p| matches!(p, Part::ParsedMacro(_))).count();
+            serde_json::json!({"module":name,"parsed_fragments":parsed,"original_fragments":parts.len()-parsed,
+                              "parsed_macro_fragments":macros})
         }).collect();
         return Ok(ResultPackage {
             files: Vec::new(),

@@ -195,6 +195,28 @@ fn collect_facts(fragment: &str, module: &str, tab: &mut Symbols, facts: &mut Mo
     }
 }
 
+fn contains_macro(items: &List<Item>) -> bool {
+    fn has_macro(item: &Item) -> bool {
+        match item {
+            Item::IMacro(_) => true,
+            Item::IAttributed(_, inner) => has_macro(inner),
+            Item::IModuleLints(_, inner) => contains_macro(inner),
+            Item::IMod(_, _, inner) => match inner.as_ref() {
+                Opt::Some(body) => contains_macro(body),
+                Opt::None => false,
+            },
+            _ => false,
+        }
+    }
+    let mut iter = items.clone();
+    while let Some(item) = iter.pop() {
+        if has_macro(&item) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn parse(sources: Vec<Source>, collect: bool, hol_values: bool) -> ParsedPackage {
     let mut tab = Symbols::new(&rustlight::util::initial_symtab());
     let mut mods = Modules::new();
@@ -236,6 +258,9 @@ pub(crate) fn parse(sources: Vec<Source>, collect: bool, hol_values: bool) -> Pa
                     })
                 };
                 match parsed {
+                    Some(Module::Module(_, items)) if contains_macro(&items) => {
+                        parts.push(Part::ParsedMacro(fragment.to_owned()));
+                    }
                     Some(module) => {
                         parts.push(Part::Parsed(mods.len()));
                         mods.push((src.module.clone(), module));

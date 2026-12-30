@@ -29,6 +29,9 @@ pub struct ResultPackage {
 
 pub(crate) enum Part {
     Original(String),
+    // Expansion can refer to local names and observe token spelling. Keep
+    // macro-bearing fragments immutable even after a successful parse.
+    ParsedMacro(String),
     Parsed(usize),
 }
 
