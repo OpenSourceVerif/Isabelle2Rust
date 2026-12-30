@@ -722,7 +722,9 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
         (Type_Class cl,Class info) => SOME (cl,info) | _ => NONE) syms)
     fun class_info cl = the (Symtab.lookup classes cl)
     fun parents cl = case Symtab.lookup classes cl of SOME (_, (rels,_)) => map snd rels | NONE => []
-    fun methods cl = case Symtab.lookup classes cl of SOME (_, (_,ms)) => ms | NONE => []
+    (* A class without operations may still add laws. Use its registered
+       instances and their bounds, just as for a class with methods. *)
+    fun local_class cl = Symtab.defined classes cl andalso is_none (class_syntax cl)
     val params = Symtab.make (maps (fn (cl,(self,(_,ms))) =>
       map (fn (p,t) => (p,(cl,self,t))) ms) (Symtab.dest classes))
     fun receiver "fun" [a,b] = Fn ([a], b)
@@ -731,7 +733,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
     fun instance (sym as Class_Instance (k,cl)) =
           (case node sym of
             Classinst {vs,inst_params,...} =>
-              if null (methods cl) then NONE else
+              if not (local_class cl) then NONE else
               SOME (sym,(vs,map_filter (fn ((p,(c,_)),(_,live)) =>
                 if live then SOME (p,c) else NONE) inst_params))
           | _ => NONE)
@@ -764,13 +766,18 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
           end
       | check_receiver _ seen = seen
     val ancestors = Symtab.map (fn c => fn _ =>
-      filter_out (null o methods) (supers (parents c))) classes
+      filter local_class (supers (parents c))) classes
     fun required (Class_Instance (k,c)) =
           map (fn s => Class_Instance (k,s)) (Symtab.lookup_list ancestors c)
       | required _ = []
     val obligations = Tab.fold (fn (id,_) =>
       fold (fn parent => Tab.cons_list (parent,id)) (required id)) explicit Tab.empty
-    val missing = filter_out (Tab.defined explicit) (Tab.keys obligations)
+    (* A superclass implementation supplied by code_printing must stay external. *)
+    val printings = Code_Target.get_printings ctxt "Rust"
+    fun supplied (id as Class_Instance key) =
+          Tab.defined explicit id orelse is_some (Code_Symbol.lookup_class_instance_data printings key)
+      | supplied _ = false
+    val missing = filter_out supplied (Tab.keys obligations)
     fun descendants id = Tab.lookup_list obligations id
     fun synthesize id =
       let
@@ -849,9 +856,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
     fun demand table (t as k `%% ts,c) =
           (case Tab.lookup table (Class_Instance (k,c)) of
             SOME b => transfer false ts b (demand table)
-          | NONE => if null (methods c) andalso is_none (class_syntax c)
-              then fold (fn cl => demand table (t,cl)) (parents c)
-              else add (t,c))
+          | NONE => add (t,c))
       | demand _ pred = add pred
     fun extra g (vs,bs) =
       if Tab.defined projections g then (vs,bs) else
@@ -1673,7 +1678,8 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                   | _ => panic_message ("unimplemented instance method: " ^ p))
               in binding ("fn " ^ base (Constant p)) (str "") (str "") ds r eqs fallback end
           in tagged bs (cat [str "impl",generic (map bound vs),str " ",trait cl,str " for ",
-            shape_ty recv,str " ",where_doc (compound bs),braces (map method ms)]) end
+            shape_ty recv,str " ",where_doc (compound bs),
+            if null ms then str "{}" else braces (map method ms)]) end
         fun trait_decl cl =
           let
             val (self,(_,ms)) = class_info cl
@@ -1684,10 +1690,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
               in cat [str ("fn " ^ base (Constant p)),
                 args (map_index (fn (i,s) => typed ("x" ^ string_of_int i) (shape_ty s)) ds),
                 str " -> ", shape_ty r,str " where Self: Sized;"] end
-            val id = trait cl
-            val decl = cat [str "pub trait ",id,inherit,str " ", braces (map proto ms)]
-          in if null ms then lines [decl,cat [str "impl<T",inherit,str "> ",id,str " for T {}"]]
-            else decl end
+          in cat [str "pub trait ",trait cl,inherit,str " ",braces (map proto ms)] end
       in case item of
           Original (Fun _) => function ()
         | Original (Datatype (vs,cs)) => data_decl base ty (case sym of Type_Constructor k => k

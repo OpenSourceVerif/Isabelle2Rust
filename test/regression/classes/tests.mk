@@ -1,5 +1,5 @@
 MAPPING_TESTS := Mapped_Arithmetic_Instance_Test Mapped_Comparison_Instance_Test \
-                 Mapped_Subtraction_Semantics_Test Structural_Subtraction_Test
+                 Mapped_Subtraction_Semantics_Test Structural_Subtraction_Test Marker_Constraint_Test
 
 # Only the first and third exports include signed operations. The fourth
 # uses the theory's module name and has its own integration test.
@@ -23,3 +23,5 @@ RUNTIME.Mapped_Subtraction_Semantics_Test.export4 := $(RUNTIME.Mapped_Subtractio
     Mapped_Subtraction_Semantics_Int_Runtime.rs Mapped_Subtraction_Semantics_Integer_Runtime.rs
 
 RUNTIME.Structural_Subtraction_Test.export1 := Structural_Subtraction_Runtime.rs
+EXPORTS.Marker_Constraint_Test := export1 export2
+RUNTIME.Marker_Constraint_Test.export1 := Marker_Constraint_Runtime.rs

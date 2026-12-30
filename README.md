@@ -47,7 +47,7 @@ RustLightAST/               # Generated RustLight frontend from rustlight-theori
 ```
 
 The Stage 2 optimizer on `main` uses the root package of the sibling
-RustLightAST checkout on `rustlight-theories` (tested at `19e395c4`).
+RustLightAST checkout on `rustlight-theories` (tested at `f70ad8af`).
 The earlier optimizer `d7f32a17` on `refactor/stage2` requires its matching
 RustLightAST `f15c33a5`. See [Stage 2](optimize/README.md)
 for the build, API and bootstrap commands. For the historical RustModule
@@ -254,6 +254,13 @@ lists its theories in `MAPPING_TESTS`. Use `EXPORTS.<theory>` for crates other
 than the default single `export1`, `RUNTIME.<theory>.<export>` for ordered Rust
 test fragments, and `PARENT.<theory>` for an AFP parent session. The same
 parent selection applies to `make gen`.
+
+The [class regression](test/regression/classes/Marker_Constraint_Test.thy)
+checks classes that add laws without adding methods. Stage 1 emits instances
+with their HOL constraints. For example, implementing `One` and `Zero` alone
+leaves a type ineligible for `ZeroNeqOne`. A Rust provider that supplies an
+instance via `code_printing` is responsible for its laws. Run the regression
+with `make check-Marker_Constraint_Test DIR=test/regression/classes`.
 
 AFP-specific code equations live
 alongside their tests in [numerics](test/regression/numerics) and [types](test/regression/types).
