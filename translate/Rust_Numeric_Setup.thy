@@ -1,6 +1,9 @@
 theory Rust_Numeric_Setup
-  imports Rust_Common_Setup "HOL-Library.Code_Target_Nat"
+  imports Rust_Base_Setup "HOL-Library.Code_Target_Nat"
 begin
+
+(* This family provides a target operation for integer subtraction. *)
+declare source_bigint_sub_code [code]
 
 (* Preserve the Code_Target_Int constructor, including in patterns. *)
 code_printing

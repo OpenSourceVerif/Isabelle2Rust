@@ -1,6 +1,9 @@
 theory Rust_Source_Integer_BigInt_Setup
-  imports Rust_Common_Setup
+  imports Rust_Base_Setup
 begin
+
+(* This family provides a target operation for integer subtraction. *)
+declare source_bigint_sub_code [code]
 
 (* Keep int and integer distinct. The importing theory selects the nat representation. *)
 

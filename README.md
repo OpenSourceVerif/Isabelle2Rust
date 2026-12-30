@@ -194,16 +194,48 @@ Stage-1 performs a syntax-directed translation from Thingol to baseline Rust.
 make gen DIR=test/example Name=RBT_Test
 ```
 
-### 5.1 Implementation
+### 5.1 Choosing a setup
 
-| Component | Implementation |
-| --- | --- |
-| Rust target | [Thingol translation](translate/code_rust.ML) and [target registration](translate/Rust_Target.thy) |
-| Base | [Rust_Base_Setup](translate/Rust_Base_Setup.thy) keeps Peano naturals with zero and successor constructors. |
-| Direct BigInt | [Rust_BigInt_Setup](translate/Rust_BigInt_Setup.thy) maps `nat`, `int` and `integer` to `num_bigint::BigInt`. Natural subtraction saturates at zero. Use distinct receivers for exports requiring different implementations of the same trait. |
-| Wrapped BigInt | [Rust_Source_BigInt_Setup](translate/Rust_Source_BigInt_Setup.thy) uses separate `Nat`, `Int` and `Integer` types. [Rust_Source_Integer_BigInt_Setup](translate/Rust_Source_Integer_BigInt_Setup.thy) leaves the natural representation to the importing theory. |
-| Other numeric profiles | [BigUint](translate/Rust_BigUint_Setup.thy), [Checked128](translate/Rust_Checked128_Setup.thy) and [Dashu](translate/Rust_Dashu_Setup.thy) use `Rust_Numbers::Int` for HOL `int`. The respective types for `integer` and `nat` are `BigInt` and `BigUint`, `i128` and `u128`, or `IBig` and `UBig`. |
-| Machine words | [Rust_BigInt_WordU128_Setup](translate/Rust_BigInt_WordU128_Setup.thy) uses the BigUint profile. [Rust_Checked128_WordU128_Setup](translate/Rust_Checked128_WordU128_Setup.thy) uses Checked128. Both support [widths from 1 to 128 bits](translate/Rust_Word_Setup.thy). |
+Import one entry for the desired representation. [Rust_Base_Setup](translate/Rust_Base_Setup.thy)
+is the default and the shared parent of every numeric family. It imports the
+[Rust target](translate/Rust_Target.thy), whose [Thingol translator](translate/code_rust.ML)
+handles the Rust syntax. Base supplies module placement, booleans, conditionals,
+pairs and the abort protocol. It keeps Peano naturals and structural integer arithmetic.
+
+| Entry | Natural numbers | Signed numbers |
+| --- | --- | --- |
+| [Rust_Base_Setup](translate/Rust_Base_Setup.thy) | Zero and successor | Structural integer constructors |
+| [Rust_BigInt_Setup](translate/Rust_BigInt_Setup.thy) | BigInt with saturating subtraction | Direct BigInt for both int and integer |
+| [Rust_Source_BigInt_Setup](translate/Rust_Source_BigInt_Setup.thy) | Nat wrapper | Distinct Int and Integer wrappers for separate trait implementations |
+| [Rust_BigUint_Setup](translate/Rust_BigUint_Setup.thy) | BigUint | BigInt with a distinct Int wrapper |
+| [Rust_Checked128_Setup](translate/Rust_Checked128_Setup.thy) | u128 | i128 with a distinct Int wrapper |
+| [Rust_Dashu_Setup](translate/Rust_Dashu_Setup.thy) | UBig | IBig with a distinct Int wrapper |
+
+**Shared numeric rules.** [Rust_Numeric_Setup](translate/Rust_Numeric_Setup.thy)
+collects the mappings used by the direct BigInt, BigUint, Checked128 and
+Dashu entries. [Rust_Source_Integer_BigInt_Setup](translate/Rust_Source_Integer_BigInt_Setup.thy)
+provides only the signed portion of the wrapped family. It also supports
+[the binary natural number export](test/HOL_Codegenerator/Generate_Binary_Nat.thy),
+which supplies its own natural number representation.
+
+**Machine words.** [Rust_Word_Setup](translate/Rust_Word_Setup.thy) extends
+the numeric mappings with widths from 1 to 128 bits. Two entry theories
+combine those operations with an implementation. The historical
+[Rust_BigInt_WordU128_Setup](translate/Rust_BigInt_WordU128_Setup.thy) name
+selects the BigUint profile. [Rust_Checked128_WordU128_Setup](translate/Rust_Checked128_WordU128_Setup.thy)
+selects Checked128.
+
+**Extending the hierarchy.** Put universally valid rules in Base. Enable a
+representation-specific code equation only in the family that implements
+its target operations. For example, structural integer subtraction calls
+`Code_Numeral.sub`, so the reverse rewrite via integer subtraction is
+enabled only by the mapped families. Extend an existing family for a
+shared operation. Keep application-specific choices in the importing
+theory. A new setup should correspond to a distinct reusable representation
+or composition with a demonstrated caller and a regression test. The
+[mapping tests](test/unit/mapping/check_setup_hierarchy.py) check the
+production setup files and their direct parents. Review those edges when
+changing the hierarchy. Local adapters under `test/` stay outside it.
 
 ### 5.2 Stage-1 validation
 
