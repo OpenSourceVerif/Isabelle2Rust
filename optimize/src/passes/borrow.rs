@@ -937,7 +937,7 @@ fn fixed_signatures(mods: &mut Modules, index: &Index, s: &Symbols) -> BTreeSet<
             }
             match &mut item {
                 Item::IFn(f) => scan.function(f),
-                Item::IImpl(_, _, _, _, _, fs) => each(fs, |f| scan.function(f)),
+                Item::IImpl(_, _, _, _, _, fs) => impl_methods(fs, |f| scan.function(f)),
                 Item::IConst(_, _, _, e) => {
                     scan.frozen = true;
                     scan.expr(e);
@@ -1060,7 +1060,7 @@ fn rewrite(
             let mut nested = Nested(&mut adapt);
             match &mut item {
                 Item::IFn(FnDecl::FnDecl(_, _, _, b)) => nested.block(b),
-                Item::IImpl(_, _, _, _, _, methods) => each(methods, |f| nested.function(f)),
+                Item::IImpl(_, _, _, _, _, methods) => impl_methods(methods, |f| nested.function(f)),
                 _ => (),
             }
             output.push(item);

@@ -815,7 +815,7 @@ pub fn finish(mods: &mut Modules, s: &mut Symbols, index: &Index, options: Optio
         };
         each(items, |item| match item {
             Item::IFn(f) => clean(f),
-            Item::IImpl(_, _, _, _, _, fs) => each(fs, clean),
+            Item::IImpl(_, _, _, _, _, fs) => impl_methods(fs, clean),
             _ => (),
         });
     });

@@ -181,8 +181,8 @@ fn annotated_destructuring_and_owned_match_source() {
 
 #[test]
 fn user_defined_clone_is_observable_across_a_generic_call() {
-    compare_raw("observable","pub struct S(pub i32); impl Clone for S {fn clone(&self)->Self{S(self.0+1)}} pub fn dup<T:Clone>(x:T)->T {x.clone()} pub fn f(x:S)->i32{dup(x).0}",
-        r#"println!("{}",f(S(1)));"#,1);
+    compare("observable","pub struct S(pub i32); impl Clone for S {fn clone(&self)->Self{S(self.0+1)}} pub fn dup<T:Clone>(x:T)->T {x.clone()} pub fn f(x:S)->i32{dup(x).0}",
+        r#"println!("{}",f(S(1)));"#);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn reordered_alias_selects_by_expanded_arguments() {
 
 #[test]
 fn alias_order_must_not_bypass_observable_clone() {
-    compare_raw(
+    compare(
         "observed_flip",
         r#"
         pub struct Odd(pub u32);
@@ -291,7 +291,6 @@ fn alias_order_must_not_bypass_observable_clone() {
         pub fn go(p:Pair<bool,Odd>)->(Odd,Odd){dup(p)}
     "#,
         r#"let (a,b)=go(Pair::P(true,Odd(1)));println!("{} {}",a.0,b.0)"#,
-        1,
     );
 }
 
@@ -505,4 +504,25 @@ fn macro_items_are_recognized_but_expansion_is_not_an_optimization_target() {
     assert_eq!(result.report["files"][0]["parsed_macro_fragments"], 1);
     let invalid = roundtrip(input("macro_rules! bad { () -> {} }")).unwrap();
     assert_eq!(invalid.report["files"][0]["parsed_macro_fragments"], 0);
+}
+
+#[test]
+fn generic_trait_head_associated_type_and_receiver_roundtrip() {
+    compare(
+        "assoc_and_receiver",
+        r#"
+        pub struct Count(pub u128);
+        impl From<Count> for u128 { fn from(x: Count) -> u128 { x.0 } }
+        impl std::ops::Sub for Count {
+            type Output = Self;
+            fn sub(self, rhs: Self) -> Self {
+                if self.0 <= rhs.0 { Self::ZERO } else { Self(self.0 - rhs.0) }
+            }
+        }
+        impl Count {
+            const ZERO: Self = Self(0);
+            pub fn value(&self) -> u128 { self.0 }
+        }"#,
+        r#"println!("{} {}", (Count(1) - Count(2)).value(), u128::from(Count(10) - Count(6)));"#,
+    );
 }

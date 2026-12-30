@@ -236,10 +236,20 @@ pub fn ids(p: &Pat) -> BTreeSet<u64> {
     });
     result
 }
+/// Walk the functions of one impl without treating associated types and
+/// constants as methods or losing their relative order.
+pub(crate) fn impl_methods(items: &mut List<Item>, mut f: impl FnMut(&mut FnDecl)) {
+    each(items, |item| {
+        if let Item::IFn(decl) = item {
+            f(decl);
+        }
+    });
+}
+
 pub(crate) fn top_functions(items: &mut List<Item>, mut f: impl FnMut(&mut FnDecl)) {
     each(items, |item| match item {
         Item::IFn(decl) => f(decl),
-        Item::IImpl(_, _, _, _, _, fs) => each(fs, &mut f),
+        Item::IImpl(_, _, _, _, _, fs) => impl_methods(fs, &mut f),
         _ => (),
     });
 }

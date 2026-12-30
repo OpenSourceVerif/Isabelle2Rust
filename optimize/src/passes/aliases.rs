@@ -215,7 +215,7 @@ pub fn apply(mods: &mut Modules, s: &mut Symbols, index: &Index) {
                 }
                 Item::IImpl(_, gs, _, _, _, fs) => {
                     a.generics(gs);
-                    each(fs, |f| a.function(f));
+                    impl_methods(fs, |f| a.function(f));
                 }
                 _ => (),
             }

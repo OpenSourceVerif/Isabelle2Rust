@@ -26,8 +26,8 @@ fn derive_copy(mods: &mut Modules, s: &Symbols, index: &mut Index) {
             if let Item::IEnum(_, _, n, ..) | Item::IStruct(_, _, n, ..) = &item {
                 editable.insert(qname(m, s.name(*n)));
             }
-            if let Item::IImpl(_, _, Opt::Some(tr), ty, _, _) = item {
-                let path = vec(tr);
+            if let Item::IImpl(_, _, Opt::Some(Ty::TyAdt(tr, _)), ty, _, _) = item {
+                let path = written(&tr);
                 let c = Context {
                     module: m,
                     symbols: s,

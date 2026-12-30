@@ -129,26 +129,24 @@ impl Index {
                 if let Item::IImpl(_, _, tr, Ty::TyAdt(t, _), _, fs) = item {
                     if let Some(k) = index.datatype(m, &written(&t), s) {
                         let name = match &tr {
-                            Opt::Some(p) => vec(p.clone()).last().map(|&i| s.name(i)),
+                            Opt::Some(Ty::TyAdt(p, _)) => written(p).last().map(|&i| s.name(i)),
                             _ => None,
                         };
                         let inherent = matches!(tr, Opt::None)
-                            && vec(fs).iter().any(
-                                |FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _)| {
-                                    s.name(*n) == "clone"
-                                },
-                            );
+                            && vec(*fs).iter().any(|member| {
+                                matches!(member, Item::IFn(FnDecl::FnDecl(_, _, FnSig::FnSig(n, ..), _)) if s.name(*n) == "clone")
+                            });
                         if inherent {
                             index.inherent_clone.insert(k.clone());
                         }
                         if name == Some("Clone")
                             || inherent
-                            || matches!(&tr, Opt::Some(p) if index.standard_trait(m, &vec(p.clone()),s,"Clone"))
+                            || matches!(&tr, Opt::Some(Ty::TyAdt(p, _)) if index.standard_trait(m, &written(p),s,"Clone"))
                         {
                             index.custom_clone.insert(k.clone());
                         }
                         if name == Some("Drop")
-                            || matches!(&tr, Opt::Some(p) if index.standard_trait(m, &vec(p.clone()),s,"Drop"))
+                            || matches!(&tr, Opt::Some(Ty::TyAdt(p, _)) if index.standard_trait(m, &written(p),s,"Drop"))
                         {
                             index.drops.insert(k);
                         }
