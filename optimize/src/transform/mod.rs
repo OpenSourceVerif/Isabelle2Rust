@@ -85,6 +85,7 @@ pub fn borrowed(e: Expr) -> Expr {
     tree(Ekind::EBorrow(Mut::Shared, Box::new(e)))
 }
 pub trait Visit {
+    fn statement_macro(&mut self) {}
     fn expr(&mut self, e: &mut Expr) {
         expressions(self, e);
     }
@@ -121,6 +122,7 @@ pub fn statements<V: Visit + ?Sized>(v: &mut V, b: &mut Blk) {
             }
         }
         Stmt::SExpr(e, _) => v.expr(e),
+        Stmt::SMacro(_) => v.statement_macro(),
         Stmt::SLocalFn(f) => v.function(f),
         Stmt::SBreak | Stmt::SContinue => (),
     });

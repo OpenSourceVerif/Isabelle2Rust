@@ -57,7 +57,7 @@ impl Liveness<'_, '_> {
                         self.expr(x, live, allow);
                     }
                 }
-                Stmt::SBreak | Stmt::SContinue | Stmt::SLocalFn(_) => (),
+                Stmt::SBreak | Stmt::SContinue | Stmt::SLocalFn(_) | Stmt::SMacro(_) => (),
             }
         }
         **ss = list(stmts);

@@ -196,9 +196,28 @@ fn collect_facts(fragment: &str, module: &str, tab: &mut Symbols, facts: &mut Mo
 }
 
 fn contains_macro(items: &List<Item>) -> bool {
-    fn has_macro(item: &Item) -> bool {
+    // Do not rewrite bindings read by an unexpanded assertion or change
+    // the diagnostic spelling captured by the macro.
+    struct HasStatementMacro(bool);
+    impl Visit for HasStatementMacro {
+        fn statement_macro(&mut self) {
+            self.0 = true;
+        }
+    }
+    fn has_macro(item: &mut Item) -> bool {
         match item {
             Item::IMacro(_) => true,
+            Item::IImpl(_, _, _, _, _, items) => contains_macro(items),
+            Item::IFn(f) => {
+                let mut probe = HasStatementMacro(false);
+                probe.function(f);
+                probe.0
+            }
+            Item::IConst(_, _, _, e) => {
+                let mut probe = HasStatementMacro(false);
+                probe.expr(e);
+                probe.0
+            }
             Item::IAttributed(_, inner) => has_macro(inner),
             Item::IModuleLints(_, inner) => contains_macro(inner),
             Item::IMod(_, _, inner) => match inner.as_ref() {
@@ -209,8 +228,8 @@ fn contains_macro(items: &List<Item>) -> bool {
         }
     }
     let mut iter = items.clone();
-    while let Some(item) = iter.pop() {
-        if has_macro(&item) {
+    while let Some(mut item) = iter.pop() {
+        if has_macro(&mut item) {
             return true;
         }
     }

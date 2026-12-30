@@ -526,3 +526,17 @@ fn generic_trait_head_associated_type_and_receiver_roundtrip() {
         r#"println!("{} {}", (Count(1) - Count(2)).value(), u128::from(Count(10) - Count(6)));"#,
     );
 }
+
+#[test]
+fn assertion_arguments_remain_observable_to_the_macro() {
+    for text in [
+        "fn f(x: u128) { assert_eq!(x, 1); }",
+        "fn f(x: u128) { if x != 0 { assert!(x == 1); } }",
+    ] {
+        for out in [roundtrip(input(text)), optimize(input(text), Options::default())] {
+            let out = out.unwrap();
+            assert_eq!(out.files[0].source.trim_end(), text);
+            assert_eq!(out.report["files"][0]["parsed_macro_fragments"], 1);
+        }
+    }
+}

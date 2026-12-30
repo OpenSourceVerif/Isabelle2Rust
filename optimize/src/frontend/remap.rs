@@ -110,7 +110,7 @@ symbols!(Pat {
 symbols!(Blk {Body(ss,tail)=>[ss,tail]});
 symbols!(Stmt {
     SLet(p,t,e)=>[p,t,e],SExpr(e,_)=>[e],SReturn(e)=>[e],
-    SBreak|SContinue=>[],SLocalFn(f)=>[f]
+    SBreak|SContinue|SMacro(_)=>[],SLocalFn(f)=>[f]
 });
 symbols!(Arm {Arm(p,g,e)=>[p,g,e]});
 symbols!(Expr {Expr(k,t)=>[k,t]});
