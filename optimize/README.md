@@ -1,6 +1,8 @@
 # RustLight Stage 2 所有权优化器
 
-`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。三个分支 `main`、`rustlight-theories` 和 `refactor/stage2` 都只依赖相邻 RustLightAST 的 `rustlight-theories` 分支根包。旧 RustModule 入口请在独立目录配对 Isabelle2Rust `8a0722a9` 与 RustLightAST `897fec38`。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
+`cargo-opt` 接受一个 Stage 1 导出的 Cargo 库包。包内各源文件共用 Isabelle 导出的符号表，Parser 构造 `RL_Syntax`，优化器在这棵树上改写，Printer 按原模块路径输出。需要直接处理已解析 AST 的调用方可使用 `stage2::optimize_crate`。
+
+`main` 使用相邻 RustLightAST 的 `rustlight-theories` 分支根包。本轮从理论自举使用 RustLightAST `19e395c4` 和 RustLightOA `cfe14e40`。新版支持泛型 trait 实现、关联项和接收者，保留未展开宏的原文及操作数。复现旧优化器 `d7f32a17` 时请配套 RustLightAST `f15c33a5`。旧 RustModule 入口请在独立目录配对 Isabelle2Rust `8a0722a9` 与 RustLightAST `897fec38`。[调度实现](src/pipeline/mod.rs) · [验收记录](ACCEPTANCE.md)
 
 历史图谱对应重构前的目录。[打开 OA 调用与数据流图谱](oa-atlas.html) · [查看全景 SVG](oa-atlas.svg) · [阅读阶段说明与入口保留条件](FLOW.md)
 
@@ -70,7 +72,7 @@ flowchart LR
 
 ## 构建与使用
 
-从三个配套仓库的父目录执行，例如 branches/stage2。工具链使用 Rust 1.94.0。前端来自 RustLightAST/rustlight-theories 的根包，重建方式见相邻仓库的 EXPORT.md。示例输入可换成任一 Stage 1 输出包。
+从三个配套仓库的父目录执行，例如 branches/main。工具链使用 Rust 1.94.0。前端来自 RustLightAST/rustlight-theories 的根包，重建方式见相邻仓库的 EXPORT.md。示例输入可换成任一 Stage 1 输出包。
 
 ```sh
 make -C Isabelle2Rust oa-frontend

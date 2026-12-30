@@ -43,12 +43,13 @@ Isabelle2Rust/
 │   └── results/            # Evaluation results
 └── ROOT                    # Isabelle session definitions
 
-RustLightAST/               # Stage 1 frontend from rustlight-theories
+RustLightAST/               # Generated RustLight frontend from rustlight-theories
 ```
 
-The Stage 2 optimizer on `main`, `rustlight-theories` and `refactor/stage2`
-uses the root package of the sibling RustLightAST checkout on
-`rustlight-theories`. See [Stage 2](optimize/README.md)
+The Stage 2 optimizer on `main` uses the root package of the sibling
+RustLightAST checkout on `rustlight-theories` (tested at `19e395c4`).
+The earlier optimizer `d7f32a17` on `refactor/stage2` requires its matching
+RustLightAST `f15c33a5`. See [Stage 2](optimize/README.md)
 for the build, API and bootstrap commands. For the historical RustModule
 pipeline, use Isabelle2Rust `8a0722a9` with RustLightAST `897fec38` in
 a separate directory.
