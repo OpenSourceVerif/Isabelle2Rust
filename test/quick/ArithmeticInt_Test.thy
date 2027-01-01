@@ -39,7 +39,8 @@ definition integer_dup :: "integer \<Rightarrow> integer" where
 
 (* Code_Numeral.sub is an internal panic fallback, not a direct user export. *)
 
-definition integer_divmod_abs :: "integer \<Rightarrow> integer \<Rightarrow> integer \<times> integer" where
+definition integer_divmod_abs ::
+  "integer \<Rightarrow> integer \<Rightarrow> integer \<times> integer" where
   "integer_divmod_abs x y = Code_Numeral.divmod_abs x y"
 
 definition integer_bits :: "integer \<Rightarrow> integer \<Rightarrow> integer" where

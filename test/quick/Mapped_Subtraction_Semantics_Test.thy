@@ -62,11 +62,18 @@ external_file "Mapped_Subtraction_Semantics_Int_Runtime.rs"
 external_file "Mapped_Subtraction_Semantics_Integer_Runtime.rs"
 
 ML \<open>
-  val _ = Rust_Test.check \<^theory>
-    [("export1", [\<^path>\<open>Mapped_Subtraction_Semantics_Runtime.rs\<close>, \<^path>\<open>Mapped_Subtraction_Semantics_Nat_Runtime.rs\<close>]),
-     ("export2", [\<^path>\<open>Mapped_Subtraction_Semantics_Runtime.rs\<close>, \<^path>\<open>Mapped_Subtraction_Semantics_Int_Runtime.rs\<close>]),
-     ("export3", [\<^path>\<open>Mapped_Subtraction_Semantics_Runtime.rs\<close>, \<^path>\<open>Mapped_Subtraction_Semantics_Integer_Runtime.rs\<close>]),
-     ("export4", [\<^path>\<open>Mapped_Subtraction_Semantics_Runtime.rs\<close>, \<^path>\<open>Mapped_Subtraction_Semantics_Nat_Runtime.rs\<close>, \<^path>\<open>Mapped_Subtraction_Semantics_Int_Runtime.rs\<close>, \<^path>\<open>Mapped_Subtraction_Semantics_Integer_Runtime.rs\<close>])]
+  let
+    val common = \<^path>\<open>Mapped_Subtraction_Semantics_Runtime.rs\<close>
+    val nat = \<^path>\<open>Mapped_Subtraction_Semantics_Nat_Runtime.rs\<close>
+    val int = \<^path>\<open>Mapped_Subtraction_Semantics_Int_Runtime.rs\<close>
+    val integer = \<^path>\<open>Mapped_Subtraction_Semantics_Integer_Runtime.rs\<close>
+  in
+    Rust_Test.check \<^theory>
+      [("export1", [common, nat]),
+       ("export2", [common, int]),
+       ("export3", [common, integer]),
+       ("export4", [common, nat, int, integer])]
+  end
 \<close>
 
 end

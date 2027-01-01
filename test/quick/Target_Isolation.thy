@@ -16,9 +16,10 @@ ML \<open>
     fun result target ctxt =
       Code_Target.produce_code ctxt false roots target "Isolation" NONE [] |> fst
     fun eq_file ((p, x), (q, y)) = p = q andalso Bytes.eq (x, y)
+    val main = Proof_Context.init_global \<^theory>\<open>Main\<close>
     fun check target =
       if eq_list eq_file
-          (result target (Proof_Context.init_global \<^theory>\<open>Main\<close>), result target \<^context>)
+          (result target main, result target \<^context>)
       then () else error ("Rust registration changed output for " ^ target)
   in List.app check ["SML", "OCaml", "Haskell", "Scala", "Eval"] end
 \<close>

@@ -28,7 +28,8 @@ fun check thy cases =
         val prefix = Code_Target.code_path (Path.basic name)
         fun require file =
           ignore (Generated_Files.get_file thy (Path.binding (prefix + file, Position.none)))
-        val _ = List.app require [\<^path>\<open>Cargo.toml\<close>, \<^path>\<open>src/lib.rs\<close>]
+        val _ = List.app require
+          [\<^path>\<open>Cargo.toml\<close>, \<^path>\<open>src/lib.rs\<close>]
         val sources = map (File.read o Path.append (Resources.master_directory thy)) tests
         fun run dir =
           let
@@ -38,7 +39,8 @@ fun check thy cases =
             val _ = Isabelle_System.make_directory (root + \<^path>\<open>tests\<close>)
             val _ = File.write (root + \<^path>\<open>tests/runtime.rs\<close>) (cat_lines sources)
             val result =
-              Bash.script \<^verbatim>\<open>env -u RUSTC_BOOTSTRAP "$ISABELLE_CARGO" test --test runtime\<close>
+              Bash.script
+                \<^verbatim>\<open>env -u RUSTC_BOOTSTRAP "$ISABELLE_CARGO" test --test runtime\<close>
               |> Bash.cwd root |> Bash.redirect |> Isabelle_System.bash_process
             val _ = Process_Result.print result
           in
@@ -47,7 +49,8 @@ fun check thy cases =
           end
       in
         if getenv "ISABELLE_CARGO" = "" then
-          warning ("Skipped Cargo build and runtime assertions for " ^ label ^ " (ISABELLE_CARGO unset)")
+          warning ("Skipped Cargo build and runtime assertions for " ^ label ^
+            " (ISABELLE_CARGO unset)")
         else Isabelle_System.with_tmp_dir "rust_test" run
       end
   in List.app check_crate cases end
