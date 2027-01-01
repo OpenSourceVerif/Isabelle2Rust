@@ -1,0 +1,36 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{isabelle,isabellesym}
+\usepackage{pdfsetup}
+\usepackage{upquote}
+\urlstyle{rm}
+\isabellestyle{it}
+
+\begin{document}
+\title{Generating Rust from Isabelle/HOL}
+\author{Isabelle2Rust contributors}
+\date{}
+\maketitle
+
+\begin{abstract}
+This entry adds a Rust target to the Isabelle code generator. An executable
+HOL specification and a choice of data representations determine a Cargo
+library. The generator handles algebraic datatypes, higher-order functions,
+pattern matching and type classes. The examples show how to extract a crate,
+choose representations for numbers and check the generated program.
+\end{abstract}
+
+\input{session}
+
+\begin{thebibliography}{9}
+\bibitem{codegen}
+Florian Haftmann with contributions by Lukas Bulwahn and Tobias Nipkow.
+\emph{Code generation from Isabelle/HOL theories}.
+Isabelle2026, \texttt{isabelle doc codegen}.
+\bibitem{isabelle}
+The Isabelle contributors.
+\emph{Isabelle2026 sources}.
+See \texttt{src/Tools/Code} for target interfaces and
+\texttt{src/HOL/Codegenerator\_Test} for the test candidates.
+\end{thebibliography}
+\end{document}

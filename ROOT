@@ -7,13 +7,18 @@ session Rust = HOL +
     "HOL-Library"
   directories
     translate
-  theories
+    document
+  theories [document = false]
     Rust_Base_Setup
     Rust_BigInt_Setup
     Rust_Source_BigInt_Setup
     Rust_BigInt_WordU128_Setup
     Rust_Checked128_WordU128_Setup
     Rust_Dashu_Setup
+  theories
+    Rust_Overview
+  document_files
+    "root.tex"
 
 session Rust_Test_Quick in "test/quick" = Rust +
   description "Check Cargo exports, runtime semantics and rejection diagnostics"
