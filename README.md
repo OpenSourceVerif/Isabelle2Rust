@@ -117,5 +117,9 @@ isabelle build -v -o browser_info -o "document=pdf" -o "document_variants=docume
 ## Maintenance and license
 
 Report issues to the [Isabelle2Rust project](https://github.com/OpenSourceVerif/Isabelle2Rust/issues).
-The designated AFP maintainer and the license for original contributions
-await confirmation. See the [license draft and Isabelle notice](LICENSE).
+The designated AFP maintainer is pending confirmation.
+
+The Rust backend, tests and documentation are distributed under the
+[BSD 3-Clause License](LICENSE). The same file includes the original
+Isabelle copyright notice and terms for the material adapted in
+[Candidates.thy](test/slow/Candidates.thy).
