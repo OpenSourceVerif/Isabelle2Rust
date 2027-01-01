@@ -1,0 +1,43 @@
+diff --git a/NEWS b/NEWS
+index 792a9caf089b6394cfdac64de5d4bf934d379a99..43addf9450705f318b577f2671a51ee15ce8ff5f 100644
+--- a/NEWS
++++ b/NEWS
+@@ -4,6 +4,16 @@ Isabelle NEWS -- history of user-relevant changes
+ (Note: Isabelle/jEdit shows a tree-view of the NEWS file in Sidekick.)
+
+
++New in this Isabelle version
++----------------------------
++
++*** ML ***
++
++* Code_Target.get_printings provides read-only access to the effective
++printing declarations of a code generation target, including inherited
++declarations.
++
++
+ New in Isabelle2026 (October 2026)
+ ----------------------------------
+
+diff --git a/src/Tools/Code/code_target.ML b/src/Tools/Code/code_target.ML
+index ad1ddd21d973d4e52ae6d9f352a57893117a5806..d4351dc7259aebd8e735911f8c072403718e2940 100644
+--- a/src/Tools/Code/code_target.ML
++++ b/src/Tools/Code/code_target.ML
+@@ -54,6 +54,7 @@ sig
+   val add_language: string * language -> theory -> theory
+   val add_derived_target: string * ancestry -> theory -> theory
+   val language_of_target: theory -> string -> string
++  val get_printings: Proof.context -> string -> Code_Printer.printings
+   val the_literals: Proof.context -> string -> Code_Printer.literals
+
+   val parse_args: 'a parser -> Token.T list -> 'a
+@@ -220,6 +221,9 @@ fun join_ancestry thy target_name =
+     val data = fold1 (fn data' => fn data => Code_Printer.merge_data (data, data')) datas;
+   in { modify = modify, target = target, data = data } end;
+
++fun get_printings ctxt target_name =
++  Code_Printer.the_printings (#data (join_ancestry (Proof_Context.theory_of ctxt) target_name));
++
+ fun allocate_target target_name target thy =
+   let
+     val _ = if exists_target thy target_name

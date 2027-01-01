@@ -6,12 +6,12 @@ and exporting source require only Isabelle.
 
 ## Version and status
 
-This contribution targets [Isabelle2026](https://isabelle.in.tum.de/)
-(`096842708b28`) with the separate `Code_Target.get_printings` change
-(`105e21e`). The change exposes inherited printing declarations through
-a read-only ML query. Apply it to Isabelle and rebuild HOL before loading
-this entry. An unmodified Isabelle2026 installation lacks that interface.
-The entry contains no installation scripts or patched Isabelle sources.
+This contribution requires [Isabelle2026](https://isabelle.in.tum.de/)
+(`096842708b28`) with the [Code_Target patch](patches/README.md).
+The release lacks `Code_Target.get_printings`, a read-only query for
+a target's printing declarations, including inherited ones. Apply the
+patch to Isabelle and rebuild HOL before loading `Rust`. The `patches/`
+directory is separate from the Isabelle sessions.
 
 The validation environment uses [AFP](https://isa-afp.org/download/)
 2026-12-30 and Rust 1.94.0 on Linux. The three sessions import only
