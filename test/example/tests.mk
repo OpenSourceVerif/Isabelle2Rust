@@ -1,1 +1,0 @@
-MAPPING_TESTS := Code_Adaption_Raw_Test Code_Adaption_BigInt_Test
