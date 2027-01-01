@@ -238,13 +238,14 @@ fun split_distinct_pat_abs ((v, ty) `|=> (t, _)) =
   | split_distinct_pat_abs _ = NONE
 
 (* Rust syntax. *)
+val str = Pretty.str
 val cat = Pretty.block
 val lines = Pretty.block0 o separate Pretty.fbrk
 fun join sep = cat o separate (str sep)
-fun par p = enclose "(" ")" [p]
-fun args ps = enum "," "(" ")" ps
+fun par p = Pretty.enclose "(" ")" [p]
+fun args ps = Pretty.enum "," "(" ")" ps
 fun generic [] = str ""
-  | generic ps = enum "," "<" ">" ps
+  | generic ps = Pretty.enum "," "<" ">" ps
 fun multiline doc =
   let fun has ML_Pretty.PrettyLineBreak = true
         | has (ML_Pretty.PrettyBlock (_, _, _, xs)) = exists has xs
@@ -314,7 +315,7 @@ fun path_doc path =
     fun need (paths,packages) =
       (Symtab.map_default (basename path,[]) (insert (op =) path) paths,
        union (op =) (Mapping.packages path) packages)
-  in Doc (need,fn resolve => Code_Printer.str (resolve path)) end
+  in Doc (need,fn resolve => Pretty.str (resolve path)) end
 
 val rc_path = (Mapping.Absolute,["std","rc","Rc"])
 val box_path = (Mapping.Absolute,["std","boxed","Box"])
@@ -322,11 +323,11 @@ val marker_path = (Mapping.Absolute,["std","marker","PhantomData"])
 val identity_path = (Mapping.Absolute,["std","convert","identity"])
 val rc = path_doc rc_path
 val phantom = path_doc marker_path
-val str = raw o Code_Printer.str
+val str = raw o Pretty.str
 val cat = compose Pretty.block
 val lines = compose lines
 val join = compose o join
-fun enclose l r = compose (Code_Printer.enclose l r)
+fun enclose l r = compose (Pretty.enclose l r)
 val par = decorate par
 val args = compose args
 val generic = compose generic
@@ -548,9 +549,9 @@ fun align sub =
         Dict_Var {var,index,length,class,unique} =>
           Dict_Var {var=rename var,index=index,length=length,class=class,unique=unique}
       | Dict_Const (id,ds) => Dict_Const (id,map (fn (t,xs) => (typ t,map go xs)) ds)))
-    fun visit go (IConst {sym,typargs,dom,range,annotation,dicts}) =
+    fun visit go (IConst {sym,typargs,dom,range,annotation,dictss}) =
           IConst {sym=sym,typargs=map typ typargs,dom=map typ dom,range=typ range,
-            annotation=Option.map typ annotation,dicts=map (map dict) dicts}
+            annotation=Option.map typ annotation,dictss=map (map dict) dictss}
       | visit go (x `$ y) = go x `$ go y
       | visit go ((v,a) `|=> (b,r)) = (v,typ a) `|=> (go b,typ r)
       | visit go (ICase {term,typ=t,clauses,primitive}) = ICase {term=go term,typ=typ t,
@@ -831,9 +832,9 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
     fun analyze sym ((vs,_),eqs,_) =
       let
         val projected = Tab.defined projections sym
-        fun record ({sym,dicts,typargs,...}:const) (calls,vars) =
+        fun record ({sym,dictss,typargs,...}:const) (calls,vars) =
           (if Tab.defined functions sym then (sym,typargs)::calls else calls,
-           if projected then add_distinct_dict_vars dicts vars else vars)
+           if projected then add_distinct_dict_vars dictss vars else vars)
         val scan = fold_distinct_iterm_constants record
         val (calls,vars) = fold (fn ((ps,b),_) => fold scan (b::ps)) eqs ([],[])
       in (calls,fold (fn (v,c) => add (ITyVar v,c)) vars (vs,[])) end
@@ -907,22 +908,22 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
       let val (ds,r) = unfold_fun d
           val apply = instantiate (Symtab.make [(self,receiver)])
       in (map apply ds, apply r) end
-    fun method_call (c as {sym=Constant f,typargs,dicts,...}: const) expected =
+    fun method_call (c as {sym=Constant f,typargs,dictss,...}: const) expected =
           (case method_of f of NONE => NONE
           | SOME (p,id,(cl,self,d)) =>
               let
                 val actual = default (const_type c)
                 val recv = the (Symtab.lookup (bind d actual) self)
-                val ev = evidence typargs dicts
+                val ev = evidence typargs dictss
                 val s = case id of
                     SOME (Class_Instance (k,_)) =>
                       let
                         val ((vs,ty),_,_) = the (lookup_fun f)
                         val sub = contextual ty (const_type c)
                           (if null (fst (unfold_fun d)) then expected else NONE) (snd (infer_subst c ty))
-                        val sub' = if length vs = length ev andalso length vs = length dicts then
+                        val sub' = if length vs = length ev andalso length vs = length dictss then
                             fold (fn ((v,_),(u,ds)) => if null ds then I else Symtab.update (v,u))
-                              (vs ~~ (ev ~~ dicts)) sub else sub
+                              (vs ~~ (ev ~~ dictss)) sub else sub
                         val template = the (Symtab.lookup (bind d (default ty)) self)
                         val parts = (case erase template of _ `%% ts => ts | _ => [])
                       in receiver k (map (instantiate sub') parts) end
@@ -1014,7 +1015,7 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
               if mapped primitive then producer env primitive else
               (case producer env term of SOME s => producer (bind_pat p s env) b | NONE => NONE)
           | _ => Option.map default (recovered env t))
-        and application env expected (c as {sym=Constant f,dom,range,typargs,dicts,...}) xs =
+        and application env expected (c as {sym=Constant f,dom,range,typargs,dictss,...}) xs =
           let
             val syntax = const_syntax f
             val method = if is_some syntax then NONE else method_call c expected
@@ -1038,8 +1039,8 @@ fun serialize dependencies_override ctxt {module_name, reserved_syms, identifier
                 val (ds,rd) = unfold_fun_n k d
                 val (_,u) = unfold_fun_n k (const_type c)
                 val tab = contextual rd u expected initial
-                val ev = if length vs = length typargs andalso length dicts = length vs
-                  then filter (fn (_,(_,ds)) => not (null ds)) (vs ~~ (evidence typargs dicts ~~ dicts))
+                val ev = if length vs = length typargs andalso length dictss = length vs
+                  then filter (fn (_,(_,ds)) => not (null ds)) (vs ~~ (evidence typargs dictss ~~ dictss))
                   else []
                 fun impose acc = fold (fn (v,(s,_)) => Symtab.update (v,s)) ev acc
                 fun improve (a,x) acc = (case x of
@@ -1743,8 +1744,8 @@ fun number n =
 
 val serializer : Code_Target.serializer = Code_Target.parse_args (Scan.succeed ()) #> K (serialize [])
 val literals = Literals {literal_string = literal, literal_numeral = number,
-  literal_list = enum ";" "[" "]", infix_cons = (6, "::")}
-fun arrow print _ [a, b] = Code_Printer.enclose "Rc<dyn Fn(" ">" [print NOBR a, Code_Printer.str ") -> ", print NOBR b]
+  literal_list = Pretty.enum ";" "[" "]", infix_cons = (6, "::")}
+fun arrow print _ [a, b] = Pretty.enclose "Rc<dyn Fn(" ">" [print NOBR a, Pretty.str ") -> ", print NOBR b]
   | arrow _ _ _ = error "Invalid function type"
 val keywords = ["extern crate", "if let"] @ space_explode " "
   ("async await dyn gen Self abstract alignof and any as assert become begin box break case chan " ^
@@ -1754,10 +1755,14 @@ val keywords = ["extern crate", "if let"] @ space_explode " "
    "mut mutable new object of offsetof open or override package priv private proc pub pure range " ^
    "rec ref return select self sig sizeof static struct super switch then to trait true try type " ^
    "typeof unsafe unsized use val var virtual when where while with yield failwith Z")
-val _ = Theory.setup (Code_Target.add_language (target,
-  {serializer = serializer, literals = literals, evaluation_args = [],
-   check = {env_var = "ISABELLE_CARGO", make_destination = I,
-    make_command = K "env -u RUSTC_BOOTSTRAP RUSTFLAGS=-Awarnings \"$ISABELLE_CARGO\" +1.94.0 build"}})
+val _ = Theory.setup
+  (Code_Target.add_language
+    (target, {serializer = serializer, literals = literals,
+      check = {env_var = "ISABELLE_CARGO", make_destination = I,
+        run_command = Code_Target.run_command_bash (fn _ =>
+          \<^verbatim>\<open>env -u RUSTC_BOOTSTRAP "$ISABELLE_CARGO" build\<close>)},
+      evaluation_args = []})
   #> Code_Target.set_printings (Type_Constructor ("fun", [(target, SOME (2, arrow))]))
   #> fold (Code_Target.add_reserved target) keywords)
+
 end;
